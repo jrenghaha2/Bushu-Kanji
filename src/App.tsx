@@ -456,6 +456,8 @@ export default function App() {
       <main>
         <ControlBar
           compact={state.viewMode === 'flashcard'}
+          viewMode={state.viewMode}
+          onChangeView={handleChangeView}
           filters={state.filters}
           tierCounts={TIER_COUNTS}
           visibleCount={filteredItems.length}

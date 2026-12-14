@@ -73,7 +73,7 @@ export function Header({
             }`}
           >
             <LayoutGrid className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
-            <span>Katalog</span>
+            <span>Nota</span>
           </button>
           <button
             type="button"
