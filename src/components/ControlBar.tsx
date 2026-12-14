@@ -2,8 +2,6 @@ import { useEffect, useRef } from 'react';
 import {
   CircleDashed,
   Flame,
-  Layers,
-  LayoutGrid,
   RotateCcw,
   Search,
   Shuffle,
@@ -11,13 +9,12 @@ import {
   X,
 } from 'lucide-react';
 import { TIER_OPTIONS } from '../data/bushuData';
-import type { FilterState, TierKey, ViewMode } from '../types/bushu';
-import { hasActiveFilters } from '../utils/bushuLogic';
+import type { FilterState, TierKey } from '../types/bushu';
+import { hasActiveFilters, isInteractiveTarget } from '../utils/bushuLogic';
 
 interface ControlBarProps {
   compact?: boolean;
-  viewMode: ViewMode;
-  onChangeView: (mode: ViewMode) => void;
+  suspendShortcuts?: boolean;
   filters: FilterState;
   tierCounts: Record<TierKey, number>;
   visibleCount: number;
@@ -34,8 +31,7 @@ interface ControlBarProps {
 
 export function ControlBar({
   compact = false,
-  viewMode,
-  onChangeView,
+  suspendShortcuts = false,
   filters,
   tierCounts,
   visibleCount,
@@ -53,19 +49,17 @@ export function ControlBar({
   const filtered = hasActiveFilters(filters);
 
   useEffect(() => {
+    if (suspendShortcuts) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.key === '/' &&
-        document.activeElement?.tagName !== 'INPUT' &&
-        document.activeElement?.tagName !== 'TEXTAREA'
-      ) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === '/' && !isInteractiveTarget(e.target)) {
         e.preventDefault();
         searchInputRef.current?.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [suspendShortcuts]);
 
   return (
     <section
@@ -84,8 +78,9 @@ export function ControlBar({
               Katalog Bushu Kanji
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-[#4C5F59] sm:text-base dark:text-[#98ABA5]">
-              Pelajari 211 radikal pembentuk kanji dengan sorotan guratan merah. Progres hafalan,
-              filter, dan posisi bacaanmu tersimpan otomatis di perangkat ini.
+              Pelajari 211 radikal pilihan (bukan keseluruhan 214 radikal Kangxi), termasuk
+              kelompok Bushu Lain bernomor <span className="font-[var(--font-mono)]">L-xxx</span>,
+              lengkap dengan sorotan guratan merah dan penyimpanan progres otomatis.
             </p>
           </div>
 
@@ -127,7 +122,7 @@ export function ControlBar({
           </p>
           <div
             className="flex flex-wrap items-center gap-1.5 sm:gap-2"
-            role="tablist"
+            role="group"
             aria-label="Filter peringkat frekuensi bushu"
           >
             {TIER_OPTIONS.map((opt) => {
@@ -136,8 +131,7 @@ export function ControlBar({
                 <button
                   key={opt.key}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
+                  aria-pressed={active}
                   onClick={() => onChangeTier(opt.key)}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3 sm:text-sm ${
                     active
@@ -200,39 +194,6 @@ export function ControlBar({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={() => onChangeView('catalog')}
-              aria-pressed={viewMode === 'catalog'}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors sm:h-10 sm:px-3.5 sm:text-sm ${
-                viewMode === 'catalog'
-                  ? 'border-[#0F766E] bg-[#0F766E] text-white shadow-xs dark:border-[#14B8A6] dark:bg-[#14B8A6] dark:text-[#071513]'
-                  : 'border-[#D8E1DD] bg-white text-[#41534D] hover:border-[#B6C5BF] hover:text-[#111A17] dark:border-[#263531] dark:bg-[#18221F] dark:text-[#A5B7B1] dark:hover:border-[#394E48] dark:hover:text-[#EFF4F2]'
-              }`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
-              <span>Daftar</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onChangeView('flashcard')}
-              aria-pressed={viewMode === 'flashcard'}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors sm:h-10 sm:px-3.5 sm:text-sm ${
-                viewMode === 'flashcard'
-                  ? 'border-[#0F766E] bg-[#0F766E] text-white shadow-xs dark:border-[#14B8A6] dark:bg-[#14B8A6] dark:text-[#071513]'
-                  : 'border-[#D8E1DD] bg-white text-[#41534D] hover:border-[#B6C5BF] hover:text-[#111A17] dark:border-[#263531] dark:bg-[#18221F] dark:text-[#A5B7B1] dark:hover:border-[#394E48] dark:hover:text-[#EFF4F2]'
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
-              <span>Flashcard</span>
-            </button>
-
-            <span
-              className="mx-0.5 hidden h-5 w-px bg-[#DCE4E0] sm:inline-block dark:bg-[#263531]"
-              aria-hidden="true"
-            />
-
             <button
               type="button"
               onClick={onToggleHot}

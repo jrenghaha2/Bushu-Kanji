@@ -12,24 +12,6 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
-      {
-        name: 'copy-unbundled-src-assets',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(rootDir, 'dist');
-          const srcAssets = path.resolve(rootDir, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
-        },
-      },
       // Prepares dist/ for static GitHub Pages hosting (SPA 404 fallback, .nojekyll, lean bundle)
       {
         name: 'github-pages-finalize',
@@ -45,9 +27,9 @@ export default defineConfig(() => {
           }
           if (fs.existsSync(distDir)) {
             fs.writeFileSync(path.join(distDir, '.nojekyll'), '');
-            const unusedUpload = path.join(distDir, 'assets', 'aistudio');
-            if (fs.existsSync(unusedUpload)) {
-              fs.rmSync(unusedUpload, {recursive: true, force: true});
+            const chatAttachments = path.join(distDir, 'assets', 'aistudio');
+            if (fs.existsSync(chatAttachments)) {
+              fs.rmSync(chatAttachments, {recursive: true, force: true});
             }
           }
         },

@@ -7,14 +7,23 @@ import {
   computeProgress,
   computeTierCounts,
   createDefaultState,
+  detectHorizontalSwipe,
   filterBushuItems,
   getAdjacentId,
   hasActiveFilters,
+  isArrowHandledTarget,
+  isInteractiveTarget,
+  isTextInputTarget,
   mergeKnownIds,
   parsePersistedState,
+  parseSavedScrollY,
+  resolveInitialKnownSync,
   sanitizeKnownIds,
+  SCROLL_STORAGE_KEY,
   seededShuffle,
   serializePersistedState,
+  serializeSavedScrollY,
+  STORAGE_KEY,
   toggleKnownId,
 } from './bushuLogic.ts';
 import type { BushuItem, FilterState } from '../types/bushu.ts';
@@ -135,6 +144,51 @@ describe('filterBushuItems', () => {
     );
   });
 
+  it('matches optional nameId and avoids noisy short-word substring hits in descriptions', () => {
+    const itemsWithNameId: BushuItem[] = [
+      {
+        id: '丨',
+        rank: 4,
+        displayNo: '#004',
+        tierKey: 'top10',
+        tierLabel: 'TOP 10',
+        isHot: false,
+        radical: '丨',
+        reading: 'tatebō',
+        nameId: 'garis tegak',
+        description: 'Biasanya membentuk banyak kanji vertikal.',
+        examples: [{ word: '中', meaning: 'Tengah', segments: [] }],
+        totalCount: 1,
+      },
+      {
+        id: '矢',
+        rank: 109,
+        displayNo: '#109',
+        tierKey: 'r101',
+        tierLabel: '101–150',
+        isHot: false,
+        radical: '矢',
+        reading: 'ya',
+        description: 'Berarti anak panah.',
+        examples: [{ word: '知', meaning: 'Tahu', segments: [] }],
+        totalCount: 1,
+      },
+    ];
+
+    assert.deepEqual(
+      filterBushuItems(itemsWithNameId, { ...DEFAULT_FILTERS, search: 'garis tegak' }, new Set()).map(
+        (r) => r.id,
+      ),
+      ['丨'],
+    );
+    assert.deepEqual(
+      filterBushuItems(itemsWithNameId, { ...DEFAULT_FILTERS, search: 'ya' }, new Set()).map(
+        (r) => r.id,
+      ),
+      ['矢'],
+    );
+  });
+
   it('produces deterministic order when shuffleSeed is provided', () => {
     const first = filterBushuItems(
       SAMPLE_ITEMS,
@@ -214,7 +268,7 @@ describe('counts, progress, and clamping', () => {
 describe('state persistence serialization & hydration', () => {
   const validIds = new Set(SAMPLE_ITEMS.map((i) => i.id));
 
-  it('round-trips valid state including scroll position and filters', () => {
+  it('round-trips valid state including knownUpdatedAt and filters', () => {
     const initial = createDefaultState(false);
     const modified = {
       ...initial,
@@ -228,7 +282,7 @@ describe('state persistence serialization & hydration', () => {
         shuffleSeed: 777,
       },
       knownIds: ['口', '木'],
-      catalogScrollY: 1850,
+      knownUpdatedAt: 1734123456789,
       flashcardIndex: 3,
       highlightRadical: false,
     };
@@ -238,17 +292,35 @@ describe('state persistence serialization & hydration', () => {
     assert.deepEqual(hydrated, modified);
   });
 
-  it('sanitizes malformed JSON, invalid tier, unknown IDs, and negative scroll', () => {
+  it('remains backward compatible with v1 state lacking knownUpdatedAt and ignores legacy catalogScrollY', () => {
+    const legacyV1 = JSON.stringify({
+      version: 1,
+      theme: 'dark',
+      viewMode: 'catalog',
+      filters: { tier: 'top10', search: '', onlyHot: false, onlyUnknown: false, shuffleSeed: null },
+      knownIds: ['口'],
+      catalogScrollY: 1850,
+      flashcardIndex: 2,
+      highlightRadical: true,
+    });
+    const hydrated = parsePersistedState(legacyV1, validIds, false);
+    assert.equal(hydrated.version, 2);
+    assert.equal(hydrated.knownUpdatedAt, 0);
+    assert.deepEqual(hydrated.knownIds, ['口']);
+    assert.equal('catalogScrollY' in hydrated, false);
+  });
+
+  it('sanitizes malformed JSON, invalid tier, unknown IDs, and negative timestamps', () => {
     const fallback = parsePersistedState('{broken json', validIds, true);
     assert.equal(fallback.theme, 'dark');
-    assert.equal(fallback.catalogScrollY, 0);
+    assert.equal(fallback.knownUpdatedAt, 0);
 
     const messy = JSON.stringify({
       theme: 'rainbow',
       viewMode: 'unknown',
       filters: { tier: 'invalid-tier', search: 'ok', onlyHot: 'yes', shuffleSeed: 'nope' },
       knownIds: ['口', 'INVALID_ID', '口', 123],
-      catalogScrollY: -999,
+      knownUpdatedAt: -999,
       flashcardIndex: -5,
     });
     const clean = parsePersistedState(messy, validIds, false);
@@ -259,12 +331,32 @@ describe('state persistence serialization & hydration', () => {
     assert.equal(clean.filters.onlyHot, false);
     assert.equal(clean.filters.shuffleSeed, null);
     assert.deepEqual(clean.knownIds, ['口']);
-    assert.equal(clean.catalogScrollY, 0);
+    assert.equal(clean.knownUpdatedAt, 0);
     assert.equal(clean.flashcardIndex, 0);
+  });
+
+  it('stores scroll separately so serializePersistedState never touches or overwrites saved scroll', () => {
+    assert.notEqual(STORAGE_KEY, SCROLL_STORAGE_KEY);
+    const store = new Map<string, string>();
+    store.set(SCROLL_STORAGE_KEY, serializeSavedScrollY(1640));
+
+    const nextState = {
+      ...createDefaultState(false),
+      knownIds: ['口'],
+      knownUpdatedAt: 1700000000000,
+    };
+    const serialized = serializePersistedState(nextState);
+    store.set(STORAGE_KEY, serialized);
+
+    assert.equal(serialized.includes('catalogScrollY'), false);
+    assert.equal(parseSavedScrollY(store.get(SCROLL_STORAGE_KEY)), 1640);
+    assert.equal(parseSavedScrollY(null), 0);
+    assert.equal(parseSavedScrollY('-50'), 0);
+    assert.equal(parseSavedScrollY('not-a-number'), 0);
   });
 });
 
-describe('cloud sync helpers (sanitizeKnownIds, mergeKnownIds, areStringListsEqual)', () => {
+describe('cloud sync helpers (sanitizeKnownIds, mergeKnownIds, areStringListsEqual, resolveInitialKnownSync)', () => {
   const validIds = new Set(SAMPLE_ITEMS.map((i) => i.id));
 
   it('sanitizes invalid types, unknown IDs, and duplicates', () => {
@@ -287,4 +379,136 @@ describe('cloud sync helpers (sanitizeKnownIds, mergeKnownIds, areStringListsEqu
     assert.equal(areStringListsEqual(['口', '水'], ['水', '口']), false);
     assert.equal(areStringListsEqual(['口'], ['口', '水']), false);
   });
+
+  it('resolves initial sync: cloud newer deletion does not resurrect unchecked item', () => {
+    const res = resolveInitialKnownSync(
+      { knownIds: ['口', '水'], knownUpdatedAt: 1000 },
+      { knownIds: ['水'], knownUpdatedAt: 2000 },
+      validIds,
+      3000,
+    );
+    assert.deepEqual(res.knownIds, ['水']);
+    assert.equal(res.knownUpdatedAt, 2000);
+    assert.equal(res.shouldWriteToCloud, false);
+
+    // Cloud reset to empty array also wins over stale local items
+    const resetRes = resolveInitialKnownSync(
+      { knownIds: ['口', '水'], knownUpdatedAt: 1000 },
+      { knownIds: [], knownUpdatedAt: 2500 },
+      validIds,
+      3000,
+    );
+    assert.deepEqual(resetRes.knownIds, []);
+    assert.equal(resetRes.knownUpdatedAt, 2500);
+    assert.equal(resetRes.shouldWriteToCloud, false);
+  });
+
+  it('resolves initial sync: local newer wins and flags cloud write', () => {
+    const res = resolveInitialKnownSync(
+      { knownIds: ['木'], knownUpdatedAt: 4000 },
+      { knownIds: ['口', '水'], knownUpdatedAt: 2000 },
+      validIds,
+      5000,
+    );
+    assert.deepEqual(res.knownIds, ['木']);
+    assert.equal(res.knownUpdatedAt, 4000);
+    assert.equal(res.shouldWriteToCloud, true);
+  });
+
+  it('resolves initial sync: migrates legacy data without timestamp via one-time union', () => {
+    // Both sides lack timestamps (0) -> union & stamp with nowMs
+    const bothLegacy = resolveInitialKnownSync(
+      { knownIds: ['口'], knownUpdatedAt: 0 },
+      { knownIds: ['水'], knownUpdatedAt: 0 },
+      validIds,
+      9000,
+    );
+    assert.deepEqual(bothLegacy.knownIds, ['水', '口']);
+    assert.equal(bothLegacy.knownUpdatedAt, 9000);
+    assert.equal(bothLegacy.shouldWriteToCloud, true);
+
+    // Cloud lacks timestamp (legacy doc), local has timestamp -> union & write migrated timestamp
+    const cloudLegacy = resolveInitialKnownSync(
+      { knownIds: ['木'], knownUpdatedAt: 8000 },
+      { knownIds: ['口'], knownUpdatedAt: 0 },
+      validIds,
+      9000,
+    );
+    assert.deepEqual(cloudLegacy.knownIds, ['口', '木']);
+    assert.equal(cloudLegacy.knownUpdatedAt, 9000);
+    assert.equal(cloudLegacy.shouldWriteToCloud, true);
+
+    // Brand-new empty device (localTs = 0, []) adopts timestamped cloud cleanly without write
+    const freshDevice = resolveInitialKnownSync(
+      { knownIds: [], knownUpdatedAt: 0 },
+      { knownIds: ['水'], knownUpdatedAt: 2000 },
+      validIds,
+      9000,
+    );
+    assert.deepEqual(freshDevice.knownIds, ['水']);
+    assert.equal(freshDevice.knownUpdatedAt, 2000);
+    assert.equal(freshDevice.shouldWriteToCloud, false);
+  });
 });
+
+describe('keyboard shortcut target guards', () => {
+  const mockEl = (
+    tagName: string,
+    opts?: {
+      role?: string;
+      contentEditable?: boolean;
+      contentEditableAttr?: string | null;
+      closestMatch?: boolean;
+    },
+  ): EventTarget =>
+    ({
+      tagName,
+      isContentEditable: opts?.contentEditable ?? false,
+      getAttribute: (name: string) => {
+        if (name === 'role') return opts?.role ?? null;
+        if (name === 'contenteditable') return opts?.contentEditableAttr ?? null;
+        return null;
+      },
+      closest: () => (opts?.closestMatch ? ({ tagName: 'BUTTON' } as unknown) : null),
+    }) as unknown as EventTarget;
+
+  it('identifies interactive targets for Space/Enter suppression', () => {
+    assert.equal(isInteractiveTarget(null), false);
+    assert.equal(isInteractiveTarget(mockEl('DIV')), false);
+    assert.equal(isInteractiveTarget(mockEl('BUTTON')), true);
+    assert.equal(isInteractiveTarget(mockEl('INPUT')), true);
+    assert.equal(isInteractiveTarget(mockEl('TEXTAREA')), true);
+    assert.equal(isInteractiveTarget(mockEl('SELECT')), true);
+    assert.equal(isInteractiveTarget(mockEl('A')), true);
+    assert.equal(isInteractiveTarget(mockEl('DIV', { contentEditable: true })), true);
+    assert.equal(isInteractiveTarget(mockEl('DIV', { contentEditableAttr: 'true' })), true);
+    assert.equal(isInteractiveTarget(mockEl('DIV', { role: 'button' })), true);
+    assert.equal(isInteractiveTarget(mockEl('DIV', { role: 'slider' })), true);
+    assert.equal(isInteractiveTarget(mockEl('SPAN', { closestMatch: true })), true);
+  });
+
+  it('identifies arrow-handling targets and text inputs separately from regular buttons', () => {
+    assert.equal(isArrowHandledTarget(mockEl('INPUT')), true);
+    assert.equal(isArrowHandledTarget(mockEl('DIV', { role: 'slider' })), true);
+    assert.equal(isArrowHandledTarget(mockEl('TEXTAREA')), true);
+    assert.equal(isArrowHandledTarget(mockEl('BUTTON')), false);
+    assert.equal(isArrowHandledTarget(mockEl('DIV')), false);
+
+    assert.equal(isTextInputTarget(mockEl('INPUT')), true);
+    assert.equal(isTextInputTarget(mockEl('TEXTAREA')), true);
+    assert.equal(isTextInputTarget(mockEl('DIV', { contentEditable: true })), true);
+    assert.equal(isTextInputTarget(mockEl('BUTTON')), false);
+  });
+});
+
+describe('detectHorizontalSwipe', () => {
+  it('detects clear left/right swipes and ignores vertical, diagonal, or short drags', () => {
+    assert.equal(detectHorizontalSwipe(-80, 10), 1);
+    assert.equal(detectHorizontalSwipe(80, -20), -1);
+    assert.equal(detectHorizontalSwipe(-45, 0), 0);
+    assert.equal(detectHorizontalSwipe(-60, 45), 0); // |dx| <= |dy| * 1.5
+    assert.equal(detectHorizontalSwipe(10, -120), 0); // vertical scroll
+    assert.equal(detectHorizontalSwipe(Number.NaN, 0), 0);
+  });
+});
+

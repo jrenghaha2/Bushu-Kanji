@@ -1,171 +1,236 @@
-import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import { describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it } from 'node:test';
+import { readFileSync } from 'node:fs';
+import {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+  type RulesTestEnvironment,
+} from '@firebase/rules-unit-testing';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+} from 'firebase/firestore';
 
-/**
- * Mirrors and verifies the Firestore rules invariants and "Dirty Dozen"
- * adversarial payloads documented in security_spec.md against firestore.rules.
- */
-const rulesSource = fs.readFileSync(new URL('./firestore.rules', import.meta.url), 'utf8');
+const PROJECT_ID = 'bushu-studio-rules-test';
+const RULES = readFileSync('firestore.rules', 'utf8');
 
-interface MockAuth {
-  uid: string;
-  email_verified: boolean;
-}
-
-const VALID_ID_RE = /^[a-zA-Z0-9_\-]+$/;
-const ALLOWED_KEYS = [
-  'ownerId',
-  'knownIds',
-  'theme',
-  'highlightRadical',
-  'flashcardIndex',
-  'createdAt',
-  'updatedAt',
-];
-const SERVER_TIME = '__SERVER_TIME__';
-
-function isValidId(id: unknown): id is string {
-  return typeof id === 'string' && id.length >= 1 && id.length <= 128 && VALID_ID_RE.test(id);
-}
-
-function isValidPayload(data: Record<string, unknown>, auth: MockAuth | null, userId: string): boolean {
-  if (!auth || !auth.email_verified) return false;
-  if (!isValidId(userId) || auth.uid !== userId) return false;
-  const keys = Object.keys(data);
-  if (!ALLOWED_KEYS.every((k) => keys.includes(k))) return false;
-  if (!keys.every((k) => ALLOWED_KEYS.includes(k))) return false;
-  if (!isValidId(data.ownerId) || data.ownerId !== auth.uid || data.ownerId !== userId) return false;
-  if (!Array.isArray(data.knownIds) || data.knownIds.length > 211) return false;
-  if (
-    data.knownIds.length > 0 &&
-    (typeof data.knownIds[0] !== 'string' ||
-      data.knownIds[0].length < 1 ||
-      data.knownIds[0].length > 16)
-  ) {
-    return false;
-  }
-  if (data.theme !== 'light' && data.theme !== 'dark') return false;
-  if (typeof data.highlightRadical !== 'boolean') return false;
-  if (
-    typeof data.flashcardIndex !== 'number' ||
-    !Number.isInteger(data.flashcardIndex) ||
-    data.flashcardIndex < 0 ||
-    data.flashcardIndex > 211
-  ) {
-    return false;
-  }
-  return typeof data.createdAt === 'string' && typeof data.updatedAt === 'string';
-}
-
-function evaluateCreate(auth: MockAuth | null, userId: string, data: Record<string, unknown>): boolean {
-  return (
-    isValidPayload(data, auth, userId) &&
-    data.createdAt === SERVER_TIME &&
-    data.updatedAt === SERVER_TIME
-  );
-}
-
-function evaluateUpdate(
-  auth: MockAuth | null,
-  userId: string,
-  existing: Record<string, unknown>,
-  incoming: Record<string, unknown>,
-): boolean {
-  if (!isValidPayload(incoming, auth, userId)) return false;
-  if (incoming.ownerId !== existing.ownerId) return false;
-  if (incoming.createdAt !== existing.createdAt) return false;
-  if (incoming.updatedAt !== SERVER_TIME) return false;
-  const changed = Object.keys(incoming).filter((k) => incoming[k] !== existing[k]);
-  const allowedActionKeys = new Set([
-    'knownIds',
-    'theme',
-    'highlightRadical',
-    'flashcardIndex',
-    'updatedAt',
-  ]);
-  return changed.every((k) => allowedActionKeys.has(k));
-}
-
-describe('firestore.rules static hardening checks', () => {
-  it('enforces rules_version 2, default-deny catch-all, and owner-only access', () => {
-    assert.match(rulesSource, /rules_version\s*=\s*'2';/);
-    assert.match(rulesSource, /match\s+\/\{document=\*\*\}\s*\{\s*allow read, write:\s*if false;/);
-    assert.match(rulesSource, /match\s+\/userProgress\/\{userId\}/);
-    assert.match(rulesSource, /allow list:\s*if false;/);
-    assert.match(rulesSource, /request\.auth\.token\.email_verified\s*==\s*true/);
-    assert.match(rulesSource, /listVal\.size\(\)\s*<=\s*211/);
-    assert.match(rulesSource, /incoming\(\)\.ownerId\s*==\s*existing\(\)\.ownerId/);
-    assert.match(rulesSource, /incoming\(\)\.createdAt\s*==\s*existing\(\)\.createdAt/);
-    assert.match(rulesSource, /incoming\(\)\.updatedAt\s*==\s*request\.time/);
-  });
-});
-
-describe('Dirty Dozen adversarial payload tests (PERMISSION_DENIED)', () => {
-  const userA: MockAuth = { uid: 'user_A_123', email_verified: true };
-  const unverifiedA: MockAuth = { uid: 'user_A_123', email_verified: false };
-  const validDoc: Record<string, unknown> = {
-    ownerId: 'user_A_123',
-    knownIds: ['口', '日'],
-    theme: 'dark',
+function buildValidCreatePayload(ownerId: string, overrides: Record<string, unknown> = {}) {
+  return {
+    ownerId,
+    knownIds: ['口', '水'],
+    knownUpdatedAt: 1734123456789,
+    theme: 'light',
     highlightRadical: true,
-    flashcardIndex: 2,
-    createdAt: SERVER_TIME,
-    updatedAt: SERVER_TIME,
+    flashcardIndex: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...overrides,
   };
+}
 
-  it('allows valid verified owner create and update', () => {
-    assert.equal(evaluateCreate(userA, 'user_A_123', validDoc), true);
-    assert.equal(
-      evaluateUpdate(userA, 'user_A_123', validDoc, { ...validDoc, knownIds: ['口', '日', '木'] }),
-      true,
+describe('Firestore security rules (/userProgress/{userId})', () => {
+  let testEnv: RulesTestEnvironment;
+
+  before(async () => {
+    const emulatorHost = process.env.FIRESTORE_EMULATOR_HOST;
+    let host = '127.0.0.1';
+    let port = 8080;
+    if (emulatorHost) {
+      const [h, p] = emulatorHost.split(':');
+      if (h) host = h;
+      if (p && Number.isFinite(Number(p))) port = Number(p);
+    }
+
+    testEnv = await initializeTestEnvironment({
+      projectId: PROJECT_ID,
+      firestore: {
+        host,
+        port,
+        rules: RULES,
+      },
+    });
+  });
+
+  beforeEach(async () => {
+    await testEnv.clearFirestore();
+  });
+
+  after(async () => {
+    await testEnv.cleanup();
+  });
+
+  async function seedUserDoc(uid: string) {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await setDoc(doc(adminDb, 'userProgress', uid), {
+        ownerId: uid,
+        knownIds: ['口'],
+        knownUpdatedAt: 1000,
+        theme: 'light',
+        highlightRadical: true,
+        flashcardIndex: 0,
+        createdAt: Timestamp.fromMillis(1000),
+        updatedAt: Timestamp.fromMillis(1000),
+      });
+    });
+  }
+
+  it('denies unauthenticated get, list, and create', async () => {
+    await seedUserDoc('alice_123');
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+    await assertFails(getDoc(doc(unauthDb, 'userProgress', 'alice_123')));
+    await assertFails(getDocs(collection(unauthDb, 'userProgress')));
+    await assertFails(
+      setDoc(doc(unauthDb, 'userProgress', 'alice_123'), buildValidCreatePayload('alice_123')),
     );
   });
 
-  it('rejects unverified email, spoofed ownerId, ghost fields, immutable tampering, forged timestamps, array flood, value poisoning, and bad path IDs', () => {
-    // 1. Unauthenticated create
-    assert.equal(evaluateCreate(null, 'user_A_123', validDoc), false);
-    // 2. Unverified email write
-    assert.equal(evaluateCreate(unverifiedA, 'user_A_123', validDoc), false);
-    // 3. Identity spoofing on create
-    assert.equal(evaluateCreate(userA, 'user_A_123', { ...validDoc, ownerId: 'user_B_456' }), false);
-    // 4. Cross-user path write
-    assert.equal(evaluateCreate(userA, 'user_B_456', { ...validDoc, ownerId: 'user_B_456' }), false);
-    // 5. Shadow / ghost field injection
-    assert.equal(evaluateCreate(userA, 'user_A_123', { ...validDoc, isAdmin: true }), false);
-    // 6. Owner reassignment on update
-    assert.equal(
-      evaluateUpdate(userA, 'user_A_123', validDoc, { ...validDoc, ownerId: 'user_B_456' }),
-      false,
+  it('denies authenticated users with unverified email', async () => {
+    await seedUserDoc('alice_123');
+    const unverifiedDb = testEnv
+      .authenticatedContext('alice_123', { email: 'alice@example.com', email_verified: false })
+      .firestore();
+
+    await assertFails(getDoc(doc(unverifiedDb, 'userProgress', 'alice_123')));
+    await assertFails(
+      setDoc(doc(unverifiedDb, 'userProgress', 'alice_123'), buildValidCreatePayload('alice_123')),
     );
-    // 7. Immutable createdAt tampering
-    assert.equal(
-      evaluateUpdate(userA, 'user_A_123', validDoc, { ...validDoc, createdAt: '2020-01-01' }),
-      false,
+  });
+
+  it('denies collection list queries even for verified users', async () => {
+    await seedUserDoc('alice_123');
+    const aliceDb = testEnv
+      .authenticatedContext('alice_123', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+
+    await assertFails(getDocs(collection(aliceDb, 'userProgress')));
+  });
+
+  it('denies reading, creating, updating, or deleting another user document', async () => {
+    await seedUserDoc('bob_456');
+    const aliceDb = testEnv
+      .authenticatedContext('alice_123', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+
+    await assertFails(getDoc(doc(aliceDb, 'userProgress', 'bob_456')));
+    await assertFails(
+      setDoc(doc(aliceDb, 'userProgress', 'bob_456'), buildValidCreatePayload('bob_456')),
     );
-    // 8. Client-forged updatedAt
-    assert.equal(
-      evaluateUpdate(userA, 'user_A_123', validDoc, { ...validDoc, updatedAt: '2026-01-01' }),
-      false,
-    );
-    // 9. Array flood (> 211 items)
-    assert.equal(
-      evaluateUpdate(userA, 'user_A_123', validDoc, {
-        ...validDoc,
-        knownIds: Array.from({ length: 212 }, (_, i) => `r${i}`),
+    await assertFails(
+      updateDoc(doc(aliceDb, 'userProgress', 'bob_456'), {
+        knownIds: ['口'],
+        knownUpdatedAt: 2000,
+        updatedAt: serverTimestamp(),
       }),
-      false,
     );
-    // 10. Value poisoning (invalid theme & non-string knownIds element)
-    assert.equal(
-      evaluateUpdate(userA, 'user_A_123', validDoc, { ...validDoc, theme: 'neon' }),
-      false,
+    await assertFails(deleteDoc(doc(aliceDb, 'userProgress', 'bob_456')));
+  });
+
+  it('denies create with spoofed ownerId, extra fields, fake createdAt, or fake updatedAt', async () => {
+    const aliceDb = testEnv
+      .authenticatedContext('alice_123', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+    const aliceDoc = doc(aliceDb, 'userProgress', 'alice_123');
+
+    // Spoofed ownerId
+    await assertFails(setDoc(aliceDoc, buildValidCreatePayload('bob_456')));
+
+    // Extra unauthorized field
+    await assertFails(setDoc(aliceDoc, buildValidCreatePayload('alice_123', { isAdmin: true })));
+
+    // Fake client-supplied createdAt
+    await assertFails(
+      setDoc(
+        aliceDoc,
+        buildValidCreatePayload('alice_123', { createdAt: Timestamp.fromMillis(12345) }),
+      ),
     );
-    assert.equal(
-      evaluateUpdate(userA, 'user_A_123', validDoc, { ...validDoc, knownIds: [12345] }),
-      false,
+
+    // Fake client-supplied updatedAt
+    await assertFails(
+      setDoc(
+        aliceDoc,
+        buildValidCreatePayload('alice_123', { updatedAt: Timestamp.fromMillis(12345) }),
+      ),
     );
-    // 11. Path ID poisoning
-    assert.equal(evaluateCreate(userA, 'bad$id with spaces', validDoc), false);
+
+    // Invalid knownUpdatedAt (negative)
+    await assertFails(setDoc(aliceDoc, buildValidCreatePayload('alice_123', { knownUpdatedAt: -1 })));
+
+    // Invalid knownIds element at boundary index
+    await assertFails(
+      setDoc(aliceDoc, buildValidCreatePayload('alice_123', { knownIds: ['口', 123] })),
+    );
+  });
+
+  it('allows valid create, get, update, and delete by verified owner', async () => {
+    const aliceDb = testEnv
+      .authenticatedContext('alice_123', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+    const aliceDoc = doc(aliceDb, 'userProgress', 'alice_123');
+
+    await assertSucceeds(setDoc(aliceDoc, buildValidCreatePayload('alice_123')));
+    await assertSucceeds(getDoc(aliceDoc));
+
+    await assertSucceeds(
+      updateDoc(aliceDoc, {
+        knownIds: ['口', '水', '木'],
+        knownUpdatedAt: 1734123499999,
+        theme: 'dark',
+        highlightRadical: false,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    await assertSucceeds(deleteDoc(aliceDoc));
+  });
+
+  it('denies update that mutates ownerId, createdAt, flashcardIndex, or uses fake updatedAt', async () => {
+    await seedUserDoc('alice_123');
+    const aliceDb = testEnv
+      .authenticatedContext('alice_123', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+    const aliceDoc = doc(aliceDb, 'userProgress', 'alice_123');
+
+    // Mutate ownerId
+    await assertFails(
+      updateDoc(aliceDoc, {
+        ownerId: 'bob_456',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Mutate createdAt
+    await assertFails(
+      updateDoc(aliceDoc, {
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Mutate flashcardIndex (local-only)
+    await assertFails(
+      updateDoc(aliceDoc, {
+        flashcardIndex: 5,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Fake updatedAt (not request.time)
+    await assertFails(
+      updateDoc(aliceDoc, {
+        knownIds: ['水'],
+        knownUpdatedAt: 2000,
+        updatedAt: Timestamp.fromMillis(2000),
+      }),
+    );
   });
 });

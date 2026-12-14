@@ -31,20 +31,31 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Pillar 2 & Pillar 5: Validation blueprint for UserBushuProgress
+    // Helper for validating a single bushu radical ID element
+    function isValidBushuIdElement(val) {
+      return val is string && val.size() >= 1 && val.size() <= 16;
+    }
+
+    // Bounded list validation for knownIds.
+    // Note: Firestore Security Rules do not support loops over arbitrary list indices.
+    // Here we enforce list type, max size (<= 211), and explicitly check sample boundary
+    // indices (0, 1, 2, last index up to 210); full element-by-element content validation
+    // is additionally enforced on the client via sanitizeKnownIds().
     function isValidKnownIds(listVal) {
       return listVal is list
         && listVal.size() <= 211
-        && (
-          listVal.size() == 0
-          || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 16)
-        );
+        && (listVal.size() < 1 || isValidBushuIdElement(listVal[0]))
+        && (listVal.size() < 2 || isValidBushuIdElement(listVal[1]))
+        && (listVal.size() < 3 || isValidBushuIdElement(listVal[2]))
+        && (listVal.size() < 211 || isValidBushuIdElement(listVal[210]))
+        && (listVal.size() == 0 || isValidBushuIdElement(listVal[listVal.size() - 1]));
     }
 
     function isValidUserBushuProgress(data, userId) {
       return data.keys().hasAll([
           'ownerId',
           'knownIds',
+          'knownUpdatedAt',
           'theme',
           'highlightRadical',
           'flashcardIndex',
@@ -54,6 +65,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId',
           'knownIds',
+          'knownUpdatedAt',
           'theme',
           'highlightRadical',
           'flashcardIndex',
@@ -65,6 +77,8 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && data.ownerId == userId
         && isValidKnownIds(data.knownIds)
+        && data.knownUpdatedAt is int
+        && data.knownUpdatedAt >= 0
         && data.theme is string
         && data.theme.size() <= 10
         && (data.theme == 'light' || data.theme == 'dark')
@@ -99,14 +113,14 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: syncProgress (memorized bushu list & flashcard position)
-          incoming().diff(existing()).affectedKeys().hasOnly(['knownIds', 'flashcardIndex', 'updatedAt'])
+          // Action: syncProgress (memorized bushu list & last-write timestamp)
+          incoming().diff(existing()).affectedKeys().hasOnly(['knownIds', 'knownUpdatedAt', 'updatedAt'])
           ||
           // Action: syncPreferences (theme & radical highlight setting)
           incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'highlightRadical', 'updatedAt'])
           ||
-          // Action: syncAll (full progress + preferences sync on login merge)
-          incoming().diff(existing()).affectedKeys().hasOnly(['knownIds', 'theme', 'highlightRadical', 'flashcardIndex', 'updatedAt'])
+          // Action: syncAll (full progress + preferences sync)
+          incoming().diff(existing()).affectedKeys().hasOnly(['knownIds', 'knownUpdatedAt', 'theme', 'highlightRadical', 'updatedAt'])
         );
 
       // Delete: verified owner may remove their own saved progress record

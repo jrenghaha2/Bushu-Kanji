@@ -6,7 +6,7 @@ import {
   updateDoc,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError } from '../lib/firebase';
 import type { ThemeMode } from '../types/bushu';
 import { MAX_KNOWN_IDS, sanitizeKnownIds } from '../utils/bushuLogic';
 
@@ -16,22 +16,29 @@ const VALID_UID_PATTERN = /^[a-zA-Z0-9_\-]+$/;
 export interface CloudUserProgress {
   ownerId: string;
   knownIds: string[];
+  knownUpdatedAt: number;
   theme: ThemeMode;
   highlightRadical: boolean;
-  flashcardIndex: number;
 }
 
 export interface SaveProgressInput {
   knownIds: string[];
+  knownUpdatedAt: number;
   theme: ThemeMode;
   highlightRadical: boolean;
-  flashcardIndex: number;
 }
 
 function assertValidUid(uid: string): void {
   if (!uid || uid.length > 128 || !VALID_UID_PATTERN.test(uid)) {
     throw new Error('Invalid Firebase UID format');
   }
+}
+
+function sanitizeKnownUpdatedAt(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Math.floor(value);
+  }
+  return 0;
 }
 
 export function normalizeCloudPayload(
@@ -41,20 +48,29 @@ export function normalizeCloudPayload(
 ): CloudUserProgress {
   assertValidUid(uid);
   const safeKnownIds = sanitizeKnownIds(input.knownIds, validIds).slice(0, MAX_KNOWN_IDS);
+  const safeKnownUpdatedAt = sanitizeKnownUpdatedAt(input.knownUpdatedAt);
   const safeTheme: ThemeMode = input.theme === 'dark' ? 'dark' : 'light';
   const safeHighlight = Boolean(input.highlightRadical);
-  const safeFlashcardIndex = Math.min(
-    MAX_KNOWN_IDS,
-    Math.max(0, Math.floor(Number.isFinite(input.flashcardIndex) ? input.flashcardIndex : 0)),
-  );
 
   return {
     ownerId: uid,
     knownIds: safeKnownIds,
+    knownUpdatedAt: safeKnownUpdatedAt,
     theme: safeTheme,
     highlightRadical: safeHighlight,
-    flashcardIndex: safeFlashcardIndex,
   };
+}
+
+export function isNotFoundFirestoreError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if ('code' in error && (error as { code?: unknown }).code === 'not-found') {
+    return true;
+  }
+  if (error instanceof Error) {
+    const msg = error.message.toLowerCase();
+    return msg.includes('not-found') || msg.includes('no document to update');
+  }
+  return false;
 }
 
 export function subscribeUserProgress(
@@ -79,12 +95,9 @@ export function subscribeUserProgress(
         uid,
         {
           knownIds: Array.isArray(raw.knownIds) ? (raw.knownIds as string[]) : [],
+          knownUpdatedAt: sanitizeKnownUpdatedAt(raw.knownUpdatedAt),
           theme: raw.theme === 'dark' ? 'dark' : 'light',
           highlightRadical: typeof raw.highlightRadical === 'boolean' ? raw.highlightRadical : true,
-          flashcardIndex:
-            typeof raw.flashcardIndex === 'number' && Number.isFinite(raw.flashcardIndex)
-              ? raw.flashcardIndex
-              : 0,
         },
         validIds,
       );
@@ -92,7 +105,7 @@ export function subscribeUserProgress(
     },
     (error) => {
       try {
-        handleFirestoreError(error, OperationType.GET, docPath);
+        handleFirestoreError(error, docPath);
       } catch (wrapped) {
         if (onError && wrapped instanceof Error) {
           onError(wrapped);
@@ -113,14 +126,15 @@ export async function createUserProgress(
     await setDoc(doc(db, COLLECTION_NAME, uid), {
       ownerId: payload.ownerId,
       knownIds: payload.knownIds,
+      knownUpdatedAt: payload.knownUpdatedAt,
       theme: payload.theme,
       highlightRadical: payload.highlightRadical,
-      flashcardIndex: payload.flashcardIndex,
+      flashcardIndex: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, docPath);
+    handleFirestoreError(error, docPath);
   }
 }
 
@@ -134,12 +148,12 @@ export async function updateUserProgress(
   try {
     await updateDoc(doc(db, COLLECTION_NAME, uid), {
       knownIds: payload.knownIds,
+      knownUpdatedAt: payload.knownUpdatedAt,
       theme: payload.theme,
       highlightRadical: payload.highlightRadical,
-      flashcardIndex: payload.flashcardIndex,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, docPath);
+    handleFirestoreError(error, docPath);
   }
 }

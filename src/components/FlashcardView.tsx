@@ -8,7 +8,13 @@ import {
   Shuffle,
 } from 'lucide-react';
 import type { BushuItem } from '../types/bushu';
-import { clampIndex } from '../utils/bushuLogic';
+import {
+  clampIndex,
+  detectHorizontalSwipe,
+  isArrowHandledTarget,
+  isInteractiveTarget,
+  isTextInputTarget,
+} from '../utils/bushuLogic';
 import { KanjiStrokeSvg } from './KanjiStrokeSvg';
 
 interface FlashcardViewProps {
@@ -16,6 +22,7 @@ interface FlashcardViewProps {
   currentIndex: number;
   knownSet: ReadonlySet<string>;
   highlightRadical: boolean;
+  suspendShortcuts?: boolean;
   onChangeIndex: (index: number) => void;
   onToggleKnown: (id: string) => void;
   onReshuffle: () => void;
@@ -26,6 +33,7 @@ export function FlashcardView({
   currentIndex,
   knownSet,
   highlightRadical,
+  suspendShortcuts = false,
   onChangeIndex,
   onToggleKnown,
   onReshuffle,
@@ -33,38 +41,37 @@ export function FlashcardView({
   const safeIndex = clampIndex(currentIndex, items.length);
   const current = items[safeIndex] ?? null;
   const [flipped, setFlipped] = useState(false);
-  const touchStartXRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     setFlipped(false);
   }, [current?.id]);
 
   useEffect(() => {
-    if (!current) return;
+    if (!current || suspendShortcuts) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        document.activeElement?.tagName === 'INPUT' ||
-        document.activeElement?.tagName === 'TEXTAREA'
-      ) {
-        return;
-      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.code === 'Space') {
+        if (isInteractiveTarget(e.target)) return;
         e.preventDefault();
         setFlipped((f) => !f);
       } else if (e.key === 'ArrowRight' && safeIndex < items.length - 1) {
+        if (isArrowHandledTarget(e.target)) return;
         e.preventDefault();
         onChangeIndex(safeIndex + 1);
       } else if (e.key === 'ArrowLeft' && safeIndex > 0) {
+        if (isArrowHandledTarget(e.target)) return;
         e.preventDefault();
         onChangeIndex(safeIndex - 1);
       } else if (e.key === 'h' || e.key === 'H') {
+        if (isTextInputTarget(e.target)) return;
         e.preventDefault();
         onToggleKnown(current.id);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [current, safeIndex, items.length, onChangeIndex, onToggleKnown]);
+  }, [current, suspendShortcuts, safeIndex, items.length, onChangeIndex, onToggleKnown]);
 
   if (!current) {
     return (
@@ -104,16 +111,17 @@ export function FlashcardView({
       <div
         className="fc-scene w-full"
         onTouchStart={(e) => {
-          touchStartXRef.current = e.touches[0]?.clientX ?? null;
+          const t = e.touches[0];
+          touchStartRef.current = t ? { x: t.clientX, y: t.clientY } : null;
         }}
         onTouchEnd={(e) => {
-          const startX = touchStartXRef.current;
-          const endX = e.changedTouches[0]?.clientX ?? null;
-          touchStartXRef.current = null;
-          if (startX === null || endX === null) return;
-          const delta = endX - startX;
-          if (delta < -50 && hasNext) onChangeIndex(safeIndex + 1);
-          if (delta > 50 && hasPrev) onChangeIndex(safeIndex - 1);
+          const start = touchStartRef.current;
+          const end = e.changedTouches[0];
+          touchStartRef.current = null;
+          if (!start || !end) return;
+          const direction = detectHorizontalSwipe(end.clientX - start.x, end.clientY - start.y);
+          if (direction === 1 && hasNext) onChangeIndex(safeIndex + 1);
+          if (direction === -1 && hasPrev) onChangeIndex(safeIndex - 1);
         }}
       >
         <div
@@ -122,7 +130,7 @@ export function FlashcardView({
           aria-label={flipped ? 'Lihat sisi depan kartu' : 'Balik kartu untuk melihat arti'}
           onClick={() => setFlipped((f) => !f)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' || e.code === 'Space') {
               e.preventDefault();
               setFlipped((f) => !f);
             }
@@ -132,7 +140,11 @@ export function FlashcardView({
           }`}
         >
           {/* Front Face */}
-          <div className="fc-face absolute inset-0 flex flex-col justify-between rounded-3xl border border-[#DCE4E0] bg-white p-6 shadow-md sm:p-8 dark:border-[#24332E] dark:bg-[#141C1A]">
+          <div
+            aria-hidden={flipped}
+            inert={flipped || undefined}
+            className="fc-face absolute inset-0 flex flex-col justify-between rounded-3xl border border-[#DCE4E0] bg-white p-6 shadow-md sm:p-8 dark:border-[#24332E] dark:bg-[#141C1A]"
+          >
             <div className="flex items-center justify-between font-[var(--font-mono)] text-xs text-[#5E716B] tabular-nums dark:text-[#849993]">
               <span>
                 {current.displayNo} · {current.tierLabel}
@@ -169,7 +181,11 @@ export function FlashcardView({
           </div>
 
           {/* Back Face */}
-          <div className="fc-face fc-face-back absolute inset-0 flex flex-col justify-between rounded-3xl border border-[#0F766E]/45 bg-[#F8FCFA] p-6 shadow-md sm:p-8 dark:border-[#2DD4BF]/40 dark:bg-[#12201D]">
+          <div
+            aria-hidden={!flipped}
+            inert={!flipped || undefined}
+            className="fc-face fc-face-back absolute inset-0 flex flex-col justify-between rounded-3xl border border-[#0F766E]/45 bg-[#F8FCFA] p-6 shadow-md sm:p-8 dark:border-[#2DD4BF]/40 dark:bg-[#12201D]"
+          >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="flex items-baseline gap-2.5">
@@ -183,6 +199,11 @@ export function FlashcardView({
                     {current.reading}
                   </span>
                 </div>
+                {current.nameId && (
+                  <p className="mt-0.5 text-xs font-medium text-[#5A6D67] dark:text-[#8FA39D]">
+                    {current.nameId}
+                  </p>
+                )}
                 <p className="mt-2 text-sm leading-relaxed text-[#3B4E48] dark:text-[#A4B6B0]">
                   {current.description}
                 </p>

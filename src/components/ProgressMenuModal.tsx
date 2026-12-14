@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { ArrowUp, Cloud, LogIn, LogOut, RotateCcw, Trash2, X } from 'lucide-react';
 import { TIER_OPTIONS } from '../data/bushuData';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import type { BushuItem } from '../types/bushu';
 import { computeProgress } from '../utils/bushuLogic';
 
@@ -38,8 +39,11 @@ export function ProgressMenuModal({
   onClearKnown,
   onScrollToTop,
 }: ProgressMenuModalProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+
+  useFocusTrap(dialogRef, isOpen);
 
   useEffect(() => {
     if (!isOpen) {
@@ -85,6 +89,7 @@ export function ProgressMenuModal({
       }}
     >
       <div
+        ref={dialogRef}
         className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-[#DCE4E0] bg-white shadow-2xl sm:rounded-3xl dark:border-[#24332E] dark:bg-[#121A18]"
         onClick={(e) => e.stopPropagation()}
       >

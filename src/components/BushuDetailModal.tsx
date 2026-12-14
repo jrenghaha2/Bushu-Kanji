@@ -12,6 +12,8 @@ import {
   X,
 } from 'lucide-react';
 import type { BushuItem, StrokeTuple } from '../types/bushu';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { isArrowHandledTarget, isTextInputTarget } from '../utils/bushuLogic';
 import { KanjiStrokeSvg } from './KanjiStrokeSvg';
 
 interface BushuDetailModalProps {
@@ -52,6 +54,7 @@ export function BushuDetailModal({
   onToggleKnown,
   onToggleHighlight,
 }: BushuDetailModalProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [inspector, setInspector] = useState<StrokeInspectorState | null>(null);
 
@@ -61,10 +64,13 @@ export function BushuDetailModal({
   }, [item?.id]);
 
   // Focus close button without scrolling viewport when modal opens
+  const isOpen = item !== null;
+  useFocusTrap(dialogRef, isOpen);
+
   useEffect(() => {
-    if (!item) return;
+    if (!isOpen) return;
     closeButtonRef.current?.focus({ preventScroll: true });
-  }, [item !== null]);
+  }, [isOpen]);
 
   // Keyboard shortcuts while modal is open
   useEffect(() => {
@@ -74,12 +80,15 @@ export function BushuDetailModal({
         e.preventDefault();
         onClose();
       } else if (e.key === 'ArrowLeft' && hasPrev) {
+        if (isArrowHandledTarget(e.target)) return;
         e.preventDefault();
         onPrev();
       } else if (e.key === 'ArrowRight' && hasNext) {
+        if (isArrowHandledTarget(e.target)) return;
         e.preventDefault();
         onNext();
-      } else if ((e.key === 'h' || e.key === 'H') && !e.metaKey && !e.ctrlKey) {
+      } else if ((e.key === 'h' || e.key === 'H') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (isTextInputTarget(e.target)) return;
         e.preventDefault();
         onToggleKnown(item.id);
       }
@@ -89,8 +98,9 @@ export function BushuDetailModal({
   }, [item, hasPrev, hasNext, onClose, onPrev, onNext, onToggleKnown]);
 
   // Stroke playback animation timer
+  const isInspectorPlaying = Boolean(inspector?.playing);
   useEffect(() => {
-    if (!inspector || !inspector.playing) return;
+    if (!isInspectorPlaying) return;
     const timer = window.setInterval(() => {
       setInspector((prev) => {
         if (!prev || !prev.playing) return prev;
@@ -101,7 +111,7 @@ export function BushuDetailModal({
       });
     }, 420);
     return () => window.clearInterval(timer);
-  }, [inspector?.playing]);
+  }, [isInspectorPlaying]);
 
   if (!item) return null;
 
@@ -139,6 +149,7 @@ export function BushuDetailModal({
       }}
     >
       <div
+        ref={dialogRef}
         className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-[#DCE4E0] bg-white shadow-2xl sm:rounded-3xl dark:border-[#24332E] dark:bg-[#121A18]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -189,6 +200,11 @@ export function BushuDetailModal({
               >
                 {item.reading || item.radical}
               </h2>
+              {item.nameId && (
+                <p className="mt-0.5 text-sm font-medium text-[#0F766E] dark:text-[#2DD4BF]">
+                  {item.nameId}
+                </p>
+              )}
               <p className="mt-2 text-sm leading-relaxed text-[#42554F] sm:text-base dark:text-[#A4B6B0]">
                 {item.description}
               </p>
@@ -294,12 +310,16 @@ export function BushuDetailModal({
                         <div className="text-base font-semibold text-[#111A17] dark:text-[#EFF4F2]">
                           {ex.meaning}
                         </div>
-                        {kanjiSegments.length > 0 && kanjiSegments[0].seg.t === 'k' && (
-                          <div className="mt-0.5 font-[var(--font-mono)] text-xs text-[#647771] tabular-nums dark:text-[#849993]">
-                            {kanjiSegments[0].seg.s.length} guratan ·{' '}
-                            {kanjiSegments[0].seg.s.filter((st) => st[0] === 1).length} radikal
-                          </div>
-                        )}
+                        {(() => {
+                          const firstKanji = kanjiSegments[0];
+                          if (!firstKanji || firstKanji.seg.t !== 'k') return null;
+                          return (
+                            <div className="mt-0.5 font-[var(--font-mono)] text-xs text-[#647771] tabular-nums dark:text-[#849993]">
+                              {firstKanji.seg.s.length} guratan ·{' '}
+                              {firstKanji.seg.s.filter((st) => st[0] === 1).length} radikal
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
 

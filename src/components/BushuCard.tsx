@@ -115,6 +115,11 @@ export const BushuCard = memo(function BushuCard({
           <div className="mt-1 max-w-full truncate font-[var(--font-display)] text-xs font-semibold text-[#0F766E] sm:text-sm dark:text-[#2DD4BF]">
             ({item.reading || '—'})
           </div>
+          {item.nameId && (
+            <div className="mt-0.5 max-w-full truncate text-[11px] font-medium text-[#5A6D67] dark:text-[#8CA09A]">
+              {item.nameId}
+            </div>
+          )}
         </div>
 
         {/* Concise Description */}

@@ -8,7 +8,8 @@ import type {
 } from '../types/bushu';
 
 export const STORAGE_KEY = 'bushu_studio_state_v1';
-export const STATE_VERSION = 1;
+export const SCROLL_STORAGE_KEY = 'bushu_studio_scroll_v1';
+export const STATE_VERSION = 2;
 
 const VALID_TIERS = new Set<TierKey>([
   'ALL',
@@ -37,7 +38,7 @@ export function createDefaultState(prefersDark = false): PersistedAppState {
       shuffleSeed: null,
     },
     knownIds: [],
-    catalogScrollY: 0,
+    knownUpdatedAt: 0,
     flashcardIndex: 0,
     highlightRadical: true,
   };
@@ -56,8 +57,11 @@ export function seededShuffle<T>(items: readonly T[], seed: number): T[] {
   for (let i = result.length - 1; i > 0; i--) {
     const j = Math.floor(nextRand() * (i + 1));
     const tmp = result[i];
-    result[i] = result[j];
-    result[j] = tmp;
+    const swap = result[j];
+    if (tmp !== undefined && swap !== undefined) {
+      result[i] = swap;
+      result[j] = tmp;
+    }
   }
   return result;
 }
@@ -66,16 +70,56 @@ export function normalizeQuery(query: string): string {
   return query.trim().toLowerCase();
 }
 
+const DESCRIPTION_STOPWORDS = new Set([
+  'ya',
+  'di',
+  'ke',
+  'dan',
+  'ini',
+  'itu',
+  'ada',
+  'yg',
+  'yang',
+]);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesWholeWord(text: string, normalizedQuery: string): boolean {
+  const pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(normalizedQuery)}(?=$|[^\\p{L}\\p{N}])`, 'u');
+  return pattern.test(text);
+}
+
+function matchesProseField(
+  rawText: string,
+  normalizedQuery: string,
+  allowShortStopword: boolean,
+): boolean {
+  const lower = rawText.toLowerCase();
+  if (!allowShortStopword && DESCRIPTION_STOPWORDS.has(normalizedQuery)) {
+    return false;
+  }
+  if (normalizedQuery.length <= 2 && /^[a-z0-9]+$/i.test(normalizedQuery)) {
+    return matchesWholeWord(lower, normalizedQuery);
+  }
+  if (!allowShortStopword && normalizedQuery.length === 3 && /^[a-z0-9]+$/i.test(normalizedQuery)) {
+    return matchesWholeWord(lower, normalizedQuery);
+  }
+  return lower.includes(normalizedQuery);
+}
+
 export function matchesSearch(item: BushuItem, normalizedQuery: string): boolean {
   if (!normalizedQuery) return true;
   if (item.radical.toLowerCase().includes(normalizedQuery)) return true;
   if (item.reading.toLowerCase().includes(normalizedQuery)) return true;
-  if (item.description.toLowerCase().includes(normalizedQuery)) return true;
+  if (item.nameId && item.nameId.toLowerCase().includes(normalizedQuery)) return true;
   if (item.displayNo.toLowerCase().includes(normalizedQuery)) return true;
   if (item.tierLabel.toLowerCase().includes(normalizedQuery)) return true;
+  if (matchesProseField(item.description, normalizedQuery, false)) return true;
   for (const ex of item.examples) {
     if (ex.word.toLowerCase().includes(normalizedQuery)) return true;
-    if (ex.meaning.toLowerCase().includes(normalizedQuery)) return true;
+    if (matchesProseField(ex.meaning, normalizedQuery, true)) return true;
   }
   return false;
 }
@@ -158,6 +202,16 @@ export function clampScrollY(scrollY: number, maxScrollY?: number): number {
   return rounded;
 }
 
+export function parseSavedScrollY(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const parsed = Number(raw);
+  return clampScrollY(parsed);
+}
+
+export function serializeSavedScrollY(scrollY: number): string {
+  return String(clampScrollY(scrollY));
+}
+
 export function getAdjacentId(
   items: readonly BushuItem[],
   currentId: string,
@@ -168,7 +222,7 @@ export function getAdjacentId(
   if (idx === -1) return null;
   const nextIdx = idx + direction;
   if (nextIdx < 0 || nextIdx >= items.length) return null;
-  return items[nextIdx].id;
+  return items[nextIdx]?.id ?? null;
 }
 
 export function toggleKnownId(knownIds: readonly string[], id: string): string[] {
@@ -223,6 +277,175 @@ export function areStringListsEqual(
   return true;
 }
 
+export interface KnownSyncResolution {
+  knownIds: string[];
+  knownUpdatedAt: number;
+  shouldWriteToCloud: boolean;
+}
+
+function normalizeTimestamp(ts: number): number {
+  return Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : 0;
+}
+
+/**
+ * Resolves initial synchronization between local and cloud knownIds.
+ * - When both sides have valid timestamps (> 0): last-write-wins (cloud wins on tie),
+ *   so unchecking or resetting on another device is never resurrected by a union.
+ * - When either side is 0 (legacy data without timestamp): union is used once for migration,
+ *   unless local is completely empty and cloud already has a timestamp.
+ */
+export function resolveInitialKnownSync(
+  local: { knownIds: readonly string[]; knownUpdatedAt: number },
+  cloud: { knownIds: readonly string[]; knownUpdatedAt: number },
+  validIds: ReadonlySet<string>,
+  nowMs: number = Date.now(),
+): KnownSyncResolution {
+  const localClean = sanitizeKnownIds(local.knownIds, validIds);
+  const cloudClean = sanitizeKnownIds(cloud.knownIds, validIds);
+  const localTs = normalizeTimestamp(local.knownUpdatedAt);
+  const cloudTs = normalizeTimestamp(cloud.knownUpdatedAt);
+  const safeNow = normalizeTimestamp(nowMs);
+
+  // Both sides carry real timestamps: strict last-write-wins (cloud wins ties)
+  if (localTs > 0 && cloudTs > 0) {
+    if (cloudTs >= localTs) {
+      return {
+        knownIds: cloudClean,
+        knownUpdatedAt: cloudTs,
+        shouldWriteToCloud: false,
+      };
+    }
+    return {
+      knownIds: localClean,
+      knownUpdatedAt: localTs,
+      shouldWriteToCloud: true,
+    };
+  }
+
+  // Fresh device (localTs === 0 & empty) syncing from an existing timestamped cloud doc
+  if (localTs === 0 && cloudTs > 0 && localClean.length === 0) {
+    return {
+      knownIds: cloudClean,
+      knownUpdatedAt: cloudTs,
+      shouldWriteToCloud: false,
+    };
+  }
+
+  // One-time migration when either side lacks knownUpdatedAt (0)
+  const merged = mergeKnownIds(localClean, cloudClean, validIds);
+  const nextTs =
+    cloudTs === 0 && localTs === 0 && merged.length === 0
+      ? 0
+      : Math.max(localTs, cloudTs, safeNow);
+  const cloudMatchesMerged = areStringListsEqual(merged, cloudClean);
+  const shouldWrite = !cloudMatchesMerged || (cloudTs === 0 && nextTs > 0);
+
+  return {
+    knownIds: merged,
+    knownUpdatedAt: nextTs,
+    shouldWriteToCloud: shouldWrite,
+  };
+}
+
+interface ElementLike {
+  tagName?: unknown;
+  type?: unknown;
+  isContentEditable?: unknown;
+  getAttribute?: (name: string) => string | null;
+  closest?: (selector: string) => ElementLike | null;
+}
+
+const INTERACTIVE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A']);
+const INTERACTIVE_ROLES = new Set(['button', 'slider']);
+const INTERACTIVE_SELECTOR =
+  'input, textarea, select, button, a, [contenteditable=""], [contenteditable="true"], [role="button"], [role="slider"]';
+
+const TEXT_INPUT_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+const ARROW_ROLES = new Set(['slider', 'spinbutton', 'combobox', 'listbox', 'radiogroup']);
+const ARROW_SELECTOR =
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="slider"], [role="spinbutton"], [role="combobox"], [role="listbox"], [role="radiogroup"]';
+
+function isContentEditableNode(el: ElementLike): boolean {
+  if (el.isContentEditable === true) return true;
+  if (typeof el.getAttribute === 'function') {
+    const attr = el.getAttribute('contenteditable');
+    if (attr !== null && attr.toLowerCase() !== 'false') return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if the event target (or its ancestor) is an interactive control
+ * whose native Space/Enter activation must not be hijacked by global shortcuts.
+ */
+export function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as ElementLike;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (INTERACTIVE_TAGS.has(tag)) return true;
+  if (isContentEditableNode(el)) return true;
+  if (typeof el.getAttribute === 'function') {
+    const role = el.getAttribute('role')?.toLowerCase();
+    if (role && INTERACTIVE_ROLES.has(role)) return true;
+  }
+  if (typeof el.closest === 'function') {
+    return el.closest(INTERACTIVE_SELECTOR) !== null;
+  }
+  return false;
+}
+
+/**
+ * Returns true if the target consumes Left/Right arrow keys natively
+ * (e.g. range sliders, text inputs, selects, contenteditable, ARIA sliders).
+ */
+export function isArrowHandledTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as ElementLike;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (TEXT_INPUT_TAGS.has(tag)) return true;
+  if (isContentEditableNode(el)) return true;
+  if (typeof el.getAttribute === 'function') {
+    const role = el.getAttribute('role')?.toLowerCase();
+    if (role && ARROW_ROLES.has(role)) return true;
+  }
+  if (typeof el.closest === 'function') {
+    return el.closest(ARROW_SELECTOR) !== null;
+  }
+  return false;
+}
+
+/**
+ * Returns true when typing single-character shortcuts (like H or /) should be
+ * suppressed because the user is typing in an input, textarea, select, or contenteditable.
+ */
+export function isTextInputTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as ElementLike;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (TEXT_INPUT_TAGS.has(tag)) return true;
+  if (isContentEditableNode(el)) return true;
+  if (typeof el.closest === 'function') {
+    return el.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]') !== null;
+  }
+  return false;
+}
+
+/**
+ * Evaluates a touch gesture delta (dx, dy) and returns:
+ *  1  for a clear horizontal swipe left (next card),
+ * -1  for a clear horizontal swipe right (previous card),
+ *  0  when movement is too short or predominantly vertical/diagonal.
+ */
+export function detectHorizontalSwipe(dx: number, dy: number): -1 | 0 | 1 {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return 0;
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  if (absX > 50 && absX > absY * 1.5) {
+    return dx < 0 ? 1 : -1;
+  }
+  return 0;
+}
+
 export function parsePersistedState(
   raw: string | null | undefined,
   validIds: ReadonlySet<string>,
@@ -272,8 +495,12 @@ export function parsePersistedState(
       }
     }
 
-    const catalogScrollY =
-      typeof parsed.catalogScrollY === 'number' ? clampScrollY(parsed.catalogScrollY) : 0;
+    const knownUpdatedAt =
+      typeof parsed.knownUpdatedAt === 'number' &&
+      Number.isFinite(parsed.knownUpdatedAt) &&
+      parsed.knownUpdatedAt >= 0
+        ? Math.floor(parsed.knownUpdatedAt)
+        : 0;
 
     const flashcardIndex =
       typeof parsed.flashcardIndex === 'number' && Number.isFinite(parsed.flashcardIndex)
@@ -295,7 +522,7 @@ export function parsePersistedState(
         shuffleSeed,
       },
       knownIds: Array.from(knownSet),
-      catalogScrollY,
+      knownUpdatedAt,
       flashcardIndex,
       highlightRadical,
     };

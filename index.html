@@ -15,7 +15,7 @@
       content="Pelajari 211 radikal kanji (bushu) dari yang paling sering muncul dengan sorotan guratan radikal, flashcard interaktif, dan progres tersimpan otomatis."
     />
     <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:card" content="summary" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -25,6 +25,9 @@
     <script>
       (function () {
         try {
+          if ('scrollRestoration' in window.history) {
+            window.history.scrollRestoration = 'manual';
+          }
           var raw = localStorage.getItem('bushu_studio_state_v1');
           var theme = 'light';
           if (raw) {

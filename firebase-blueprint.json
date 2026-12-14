@@ -16,6 +16,10 @@
           "type": "array",
           "description": "Bounded list (max 211 items) of memorized bushu radical IDs."
         },
+        "knownUpdatedAt": {
+          "type": "integer",
+          "description": "Client epoch timestamp (ms, >= 0) of the last knownIds change for last-write-wins sync."
+        },
         "theme": {
           "type": "string",
           "description": "Preferred UI color theme.",
@@ -28,7 +32,7 @@
         },
         "flashcardIndex": {
           "type": "integer",
-          "description": "Saved index in the flashcard study deck (0 to 211)."
+          "description": "Legacy schema field kept at 0 for backward compatibility (flashcard index is local-only)."
         },
         "createdAt": {
           "type": "string",
@@ -44,6 +48,7 @@
       "required": [
         "ownerId",
         "knownIds",
+        "knownUpdatedAt",
         "theme",
         "highlightRadical",
         "flashcardIndex",

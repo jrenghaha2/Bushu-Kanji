@@ -6,6 +6,7 @@ import { usePersistedBushuState } from './hooks/usePersistedBushuState';
 import { auth, googleProvider } from './lib/firebase';
 import {
   createUserProgress,
+  isNotFoundFirestoreError,
   subscribeUserProgress,
   updateUserProgress,
 } from './services/userProgressService';
@@ -22,7 +23,7 @@ import {
   computeTierCounts,
   filterBushuItems,
   getAdjacentId,
-  mergeKnownIds,
+  resolveInitialKnownSync,
 } from './utils/bushuLogic';
 
 const VALID_IDS = new Set(BUSHU_ITEMS.map((it) => it.id));
@@ -31,15 +32,15 @@ const TIER_COUNTS = computeTierCounts(BUSHU_ITEMS);
 
 function buildSyncSignature(payload: {
   knownIds: readonly string[];
+  knownUpdatedAt: number;
   theme: ThemeMode;
   highlightRadical: boolean;
-  flashcardIndex: number;
 }): string {
   return JSON.stringify({
     k: payload.knownIds,
+    u: payload.knownUpdatedAt,
     t: payload.theme,
     h: payload.highlightRadical,
-    f: payload.flashcardIndex,
   });
 }
 
@@ -56,6 +57,7 @@ export default function App() {
     setFlashcardIndex,
     toggleHighlightRadical,
     saveCatalogScrollY,
+    getSavedCatalogScrollY,
     applyCloudSync,
   } = usePersistedBushuState(VALID_IDS);
 
@@ -79,10 +81,9 @@ export default function App() {
   const isAnyOverlayOpen = activeBushuId !== null || progressMenuOpen;
 
   // Refs for rock-solid scroll & focus preservation across modal open/close and view switches
-  const savedOverlayScrollYRef = useRef<number>(state.catalogScrollY);
+  const savedOverlayScrollYRef = useRef<number>(getSavedCatalogScrollY());
   const lastTriggerElRef = useRef<HTMLElement | null>(null);
   const scrollSaveTimerRef = useRef<number | null>(null);
-  const initialRestoredRef = useRef(false);
 
   const knownSet = useMemo(() => new Set(state.knownIds), [state.knownIds]);
 
@@ -134,29 +135,49 @@ export default function App() {
             lastSyncedSignatureRef.current = '';
           } else {
             hasCloudDocRef.current = true;
-            const mergedKnown = mergeKnownIds(
-              stateRef.current.knownIds,
-              cloudData.knownIds,
+            const resolution = resolveInitialKnownSync(
+              {
+                knownIds: stateRef.current.knownIds,
+                knownUpdatedAt: stateRef.current.knownUpdatedAt,
+              },
+              {
+                knownIds: cloudData.knownIds,
+                knownUpdatedAt: cloudData.knownUpdatedAt,
+              },
               VALID_IDS,
+              Date.now(),
             );
-            lastSyncedSignatureRef.current = buildSyncSignature(cloudData);
-            applyCloudSync({
-              knownIds: mergedKnown,
+            const nextSyncedPayload = {
+              knownIds: resolution.knownIds,
+              knownUpdatedAt: resolution.knownUpdatedAt,
               theme: cloudData.theme,
               highlightRadical: cloudData.highlightRadical,
-              flashcardIndex: cloudData.flashcardIndex,
-            });
+            };
+            lastSyncedSignatureRef.current = resolution.shouldWriteToCloud
+              ? ''
+              : buildSyncSignature(nextSyncedPayload);
+            applyCloudSync(nextSyncedPayload);
           }
           setCloudReady(true);
           return;
         }
 
         // Subsequent live updates from other tabs/devices — never write back inside onSnapshot
-        if (cloudData) {
-          hasCloudDocRef.current = true;
-          lastSyncedSignatureRef.current = buildSyncSignature(cloudData);
-          applyCloudSync(cloudData);
+        if (!cloudData) {
+          // Document was deleted remotely; reset flags so next change recreates it cleanly
+          hasCloudDocRef.current = false;
+          lastSyncedSignatureRef.current = '';
+          return;
         }
+
+        hasCloudDocRef.current = true;
+        lastSyncedSignatureRef.current = buildSyncSignature(cloudData);
+        applyCloudSync({
+          knownIds: cloudData.knownIds,
+          knownUpdatedAt: cloudData.knownUpdatedAt,
+          theme: cloudData.theme,
+          highlightRadical: cloudData.highlightRadical,
+        });
       },
       (err) => {
         console.error('Gagal menyinkronkan progres cloud:', err);
@@ -167,15 +188,15 @@ export default function App() {
     return unsubscribe;
   }, [authReady, uid, applyCloudSync, stateRef]);
 
-  // Debounced cloud persistence (>= 1s) skipping no-op writes; never writes on scroll or search
+  // Debounced cloud persistence (>= 1s) skipping no-op writes; never writes on scroll, search, or flashcardIndex
   useEffect(() => {
     if (!authReady || !uid || !cloudReady) return;
 
     const payload = {
       knownIds: state.knownIds,
+      knownUpdatedAt: state.knownUpdatedAt,
       theme: state.theme,
       highlightRadical: state.highlightRadical,
-      flashcardIndex: state.flashcardIndex,
     };
     const nextSignature = buildSyncSignature(payload);
     if (nextSignature === lastSyncedSignatureRef.current) return;
@@ -191,7 +212,17 @@ export default function App() {
           await createUserProgress(uid, payload, VALID_IDS);
           hasCloudDocRef.current = true;
         } else {
-          await updateUserProgress(uid, payload, VALID_IDS);
+          try {
+            await updateUserProgress(uid, payload, VALID_IDS);
+          } catch (updateErr) {
+            if (isNotFoundFirestoreError(updateErr)) {
+              hasCloudDocRef.current = false;
+              await createUserProgress(uid, payload, VALID_IDS);
+              hasCloudDocRef.current = true;
+            } else {
+              throw updateErr;
+            }
+          }
         }
         lastSyncedSignatureRef.current = nextSignature;
         setAuthError(null);
@@ -218,9 +249,9 @@ export default function App() {
     uid,
     cloudReady,
     state.knownIds,
+    state.knownUpdatedAt,
     state.theme,
     state.highlightRadical,
-    state.flashcardIndex,
   ]);
 
   const handleSignIn = useCallback(async () => {
@@ -266,21 +297,50 @@ export default function App() {
     if ('scrollRestoration' in window.history) {
       window.history.scrollRestoration = 'manual';
     }
-    if (initialRestoredRef.current) return;
-    initialRestoredRef.current = true;
+    const targetY = getSavedCatalogScrollY();
+    if (stateRef.current.viewMode !== 'catalog' || targetY <= 0) return;
 
-    if (stateRef.current.viewMode === 'catalog' && stateRef.current.catalogScrollY > 0) {
-      const targetY = stateRef.current.catalogScrollY;
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
-          const clamped = clampScrollY(targetY, maxScroll);
-          window.scrollTo({ top: clamped, behavior: 'instant' });
-          setShowBackToTop(clamped > 480);
-        });
-      });
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    let userScrolled = false;
+
+    const onUserInputScroll = () => {
+      userScrolled = true;
+    };
+
+    const applyScroll = () => {
+      if (cancelled || userScrolled || stateRef.current.viewMode !== 'catalog') return;
+      const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+      if (maxScroll <= 0) return;
+      const clamped = clampScrollY(targetY, maxScroll);
+      window.scrollTo({ top: clamped, behavior: 'instant' });
+      setShowBackToTop(clamped > 480);
+    };
+
+    window.addEventListener('wheel', onUserInputScroll, { passive: true, once: true });
+    window.addEventListener('touchstart', onUserInputScroll, { passive: true, once: true });
+
+    applyScroll();
+    raf1 = requestAnimationFrame(() => {
+      applyScroll();
+      raf2 = requestAnimationFrame(applyScroll);
+    });
+
+    const onLoad = () => applyScroll();
+    if (document.readyState !== 'complete') {
+      window.addEventListener('load', onLoad, { once: true });
     }
-  }, [stateRef]);
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      window.removeEventListener('wheel', onUserInputScroll);
+      window.removeEventListener('touchstart', onUserInputScroll);
+      window.removeEventListener('load', onLoad);
+    };
+  }, [stateRef, getSavedCatalogScrollY]);
 
   // 2. Track & persist scrollY cleanly while browsing Catalog (paused whenever an overlay/menu is open!)
   useEffect(() => {
@@ -288,7 +348,7 @@ export default function App() {
 
     const flushScroll = () => {
       const y = clampScrollY(window.scrollY);
-      saveCatalogScrollY(y, false);
+      saveCatalogScrollY(y);
       setShowBackToTop(y > 480);
     };
 
@@ -299,7 +359,7 @@ export default function App() {
         window.clearTimeout(scrollSaveTimerRef.current);
       }
       scrollSaveTimerRef.current = window.setTimeout(() => {
-        saveCatalogScrollY(y, false);
+        saveCatalogScrollY(y);
       }, 120);
     };
 
@@ -356,7 +416,7 @@ export default function App() {
       const currentY = clampScrollY(window.scrollY);
       savedOverlayScrollYRef.current = currentY;
       lastTriggerElRef.current = triggerEl;
-      saveCatalogScrollY(currentY, true);
+      saveCatalogScrollY(currentY);
       setActiveBushuId(id);
     },
     [saveCatalogScrollY],
@@ -373,7 +433,7 @@ export default function App() {
       savedOverlayScrollYRef.current = currentY;
       lastTriggerElRef.current = triggerEl;
       if (stateRef.current.viewMode === 'catalog') {
-        saveCatalogScrollY(currentY, true);
+        saveCatalogScrollY(currentY);
       }
       setProgressMenuOpen(true);
     },
@@ -387,7 +447,7 @@ export default function App() {
 
   const handleScrollToTopFromMenu = useCallback(() => {
     savedOverlayScrollYRef.current = 0;
-    saveCatalogScrollY(0, true);
+    saveCatalogScrollY(0);
     setProgressMenuOpen(false);
     lastTriggerElRef.current = null;
     requestAnimationFrame(() => {
@@ -405,7 +465,7 @@ export default function App() {
           window.scrollTo({ top: 0, behavior: 'instant' });
         });
       } else {
-        const savedY = stateRef.current.catalogScrollY;
+        const savedY = getSavedCatalogScrollY();
         setViewMode(nextMode);
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
@@ -414,7 +474,7 @@ export default function App() {
         });
       }
     },
-    [setViewMode, stateRef],
+    [setViewMode, stateRef, getSavedCatalogScrollY],
   );
 
   const handleToggleShuffle = useCallback(() => {
@@ -439,104 +499,109 @@ export default function App() {
 
   return (
     <div className="studio-canvas min-h-screen text-[#111A17] transition-colors dark:text-[#EFF4F2]">
-      <Header
-        viewMode={state.viewMode}
-        onChangeView={handleChangeView}
-        theme={state.theme}
-        onToggleTheme={toggleTheme}
-        onOpenProgressMenu={handleOpenProgressMenu}
-        knownCount={progress.known}
-        totalCount={progress.total}
-        user={user}
-        authReady={authReady}
-        authBusy={authBusy}
-        onSignIn={handleSignIn}
-      />
-
-      <main>
-        <ControlBar
-          compact={state.viewMode === 'flashcard'}
+      <div
+        aria-hidden={isAnyOverlayOpen || undefined}
+        inert={isAnyOverlayOpen || undefined}
+      >
+        <Header
           viewMode={state.viewMode}
           onChangeView={handleChangeView}
-          filters={state.filters}
-          tierCounts={TIER_COUNTS}
-          visibleCount={filteredItems.length}
-          totalCount={BUSHU_ITEMS.length}
+          theme={state.theme}
+          onToggleTheme={toggleTheme}
+          onOpenProgressMenu={handleOpenProgressMenu}
           knownCount={progress.known}
-          progressPercent={progress.percent}
-          onChangeTier={(tier) => updateFilters({ tier })}
-          onChangeSearch={(search) => updateFilters({ search })}
-          onToggleHot={() => updateFilters({ onlyHot: !state.filters.onlyHot })}
-          onToggleUnknown={() => updateFilters({ onlyUnknown: !state.filters.onlyUnknown })}
-          onToggleShuffle={handleToggleShuffle}
-          onResetFilters={resetFilters}
+          totalCount={progress.total}
+          user={user}
+          authReady={authReady}
+          authBusy={authBusy}
+          onSignIn={handleSignIn}
         />
 
-        {state.viewMode === 'catalog' ? (
-          <section
-            aria-label="Daftar kartu bushu kanji"
-            className="mx-auto max-w-6xl px-3 pt-2 pb-20 sm:px-6"
-          >
-            {filteredItems.length > 0 ? (
-              <div className="grid grid-cols-2 gap-2.5 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
-                {filteredItems.map((item) => (
-                  <BushuCard
-                    key={item.id}
-                    item={item}
-                    isKnown={knownSet.has(item.id)}
-                    highlightRadical={state.highlightRadical}
-                    onOpen={handleOpenBushuModal}
-                    onToggleKnown={toggleKnown}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="rounded-3xl border border-[#DCE4E0] bg-white/90 px-6 py-16 text-center dark:border-[#24322E] dark:bg-[#141C1A]/90">
-                <p className="font-[var(--font-display)] text-lg font-bold text-[#111A17] dark:text-[#EFF4F2]">
-                  Tidak ada bushu yang cocok
-                </p>
-                <p className="mt-1.5 text-sm text-[#5A6D67] dark:text-[#90A49E]">
-                  Coba gunakan kata kunci lain atau hapus filter yang sedang aktif.
-                </p>
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0B5D56] dark:bg-[#2DD4BF] dark:text-[#071513]"
-                >
-                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                  <span>Tampilkan semua bushu</span>
-                </button>
-              </div>
-            )}
-          </section>
-        ) : (
-          <FlashcardView
-            items={filteredItems}
-            currentIndex={state.flashcardIndex}
-            knownSet={knownSet}
-            highlightRadical={state.highlightRadical}
-            onChangeIndex={setFlashcardIndex}
-            onToggleKnown={toggleKnown}
-            onReshuffle={handleReshuffleFlashcard}
+        <main>
+          <ControlBar
+            compact={state.viewMode === 'flashcard'}
+            suspendShortcuts={isAnyOverlayOpen}
+            filters={state.filters}
+            tierCounts={TIER_COUNTS}
+            visibleCount={filteredItems.length}
+            totalCount={BUSHU_ITEMS.length}
+            knownCount={progress.known}
+            progressPercent={progress.percent}
+            onChangeTier={(tier) => updateFilters({ tier })}
+            onChangeSearch={(search) => updateFilters({ search })}
+            onToggleHot={() => updateFilters({ onlyHot: !state.filters.onlyHot })}
+            onToggleUnknown={() => updateFilters({ onlyUnknown: !state.filters.onlyUnknown })}
+            onToggleShuffle={handleToggleShuffle}
+            onResetFilters={resetFilters}
           />
-        )}
-      </main>
 
-      {/* Floating Back-to-Top Button */}
-      {state.viewMode === 'catalog' && showBackToTop && !isAnyOverlayOpen && (
-        <button
-          type="button"
-          onClick={() => {
-            saveCatalogScrollY(0, true);
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          aria-label="Kembali ke atas"
-          title="Kembali ke atas"
-          className="fixed right-5 bottom-5 z-20 inline-flex h-11 w-11 items-center justify-center rounded-2xl border border-[#DCE4E0] bg-white/95 text-[#111A17] shadow-lg backdrop-blur-xs transition-all hover:-translate-y-0.5 hover:border-[#0F766E] hover:text-[#0F766E] dark:border-[#283833] dark:bg-[#15201D]/95 dark:text-[#EFF4F2] dark:hover:border-[#2DD4BF] dark:hover:text-[#2DD4BF]"
-        >
-          <ArrowUp className="h-4 w-4" aria-hidden="true" />
-        </button>
-      )}
+          {state.viewMode === 'catalog' ? (
+            <section
+              aria-label="Daftar kartu bushu kanji"
+              className="mx-auto max-w-6xl px-3 pt-2 pb-20 sm:px-6"
+            >
+              {filteredItems.length > 0 ? (
+                <div className="grid grid-cols-2 gap-2.5 sm:gap-4 md:grid-cols-3 lg:grid-cols-4">
+                  {filteredItems.map((item) => (
+                    <BushuCard
+                      key={item.id}
+                      item={item}
+                      isKnown={knownSet.has(item.id)}
+                      highlightRadical={state.highlightRadical}
+                      onOpen={handleOpenBushuModal}
+                      onToggleKnown={toggleKnown}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-3xl border border-[#DCE4E0] bg-white/90 px-6 py-16 text-center dark:border-[#24322E] dark:bg-[#141C1A]/90">
+                  <p className="font-[var(--font-display)] text-lg font-bold text-[#111A17] dark:text-[#EFF4F2]">
+                    Tidak ada bushu yang cocok
+                  </p>
+                  <p className="mt-1.5 text-sm text-[#5A6D67] dark:text-[#90A49E]">
+                    Coba gunakan kata kunci lain atau hapus filter yang sedang aktif.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0B5D56] dark:bg-[#2DD4BF] dark:text-[#071513]"
+                  >
+                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                    <span>Tampilkan semua bushu</span>
+                  </button>
+                </div>
+              )}
+            </section>
+          ) : (
+            <FlashcardView
+              items={filteredItems}
+              currentIndex={state.flashcardIndex}
+              knownSet={knownSet}
+              highlightRadical={state.highlightRadical}
+              suspendShortcuts={isAnyOverlayOpen}
+              onChangeIndex={setFlashcardIndex}
+              onToggleKnown={toggleKnown}
+              onReshuffle={handleReshuffleFlashcard}
+            />
+          )}
+        </main>
+
+        {/* Floating Back-to-Top Button */}
+        {state.viewMode === 'catalog' && showBackToTop && !isAnyOverlayOpen && (
+          <button
+            type="button"
+            onClick={() => {
+              saveCatalogScrollY(0);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            aria-label="Kembali ke atas"
+            title="Kembali ke atas"
+            className="fixed right-5 bottom-5 z-20 inline-flex h-11 w-11 items-center justify-center rounded-2xl border border-[#DCE4E0] bg-white/95 text-[#111A17] shadow-lg backdrop-blur-xs transition-all hover:-translate-y-0.5 hover:border-[#0F766E] hover:text-[#0F766E] dark:border-[#283833] dark:bg-[#15201D]/95 dark:text-[#EFF4F2] dark:hover:border-[#2DD4BF] dark:hover:text-[#2DD4BF]"
+          >
+            <ArrowUp className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
+      </div>
 
       <BushuDetailModal
         item={activeBushuItem}

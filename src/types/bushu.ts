@@ -36,6 +36,7 @@ export interface BushuItem {
   isHot: boolean;
   radical: string;
   reading: string;
+  nameId?: string;
   description: string;
   examples: BushuExample[];
   totalCount: number;
@@ -55,7 +56,7 @@ export interface PersistedAppState {
   viewMode: ViewMode;
   filters: FilterState;
   knownIds: string[];
-  catalogScrollY: number;
+  knownUpdatedAt: number;
   flashcardIndex: number;
   highlightRadical: boolean;
 }
