@@ -1,0 +1,61 @@
+{
+  "entities": {
+    "UserBushuProgress": {
+      "title": "UserBushuProgress",
+      "description": "Cloud-synced kanji radical memorization progress and study preferences owned by a single authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who owns this progress record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "knownIds": {
+          "type": "array",
+          "description": "Bounded list (max 211 items) of memorized bushu radical IDs."
+        },
+        "theme": {
+          "type": "string",
+          "description": "Preferred UI color theme.",
+          "enum": ["light", "dark"],
+          "maxLength": 10
+        },
+        "highlightRadical": {
+          "type": "boolean",
+          "description": "Whether radical strokes are highlighted in KanjiVG examples."
+        },
+        "flashcardIndex": {
+          "type": "integer",
+          "description": "Saved index in the flashcard study deck (0 to 211)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user progress document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last progress update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "knownIds",
+        "theme",
+        "highlightRadical",
+        "flashcardIndex",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/userProgress/{userId}": {
+      "schema": { "$ref": "#/entities/UserBushuProgress" },
+      "description": "Private per-user study progress document keyed by Firebase Auth UID. Strictly owner-only get/create/update/delete; list queries are denied."
+    }
+  }
+}

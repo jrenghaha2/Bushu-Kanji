@@ -1,0 +1,118 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Phase 3: Hardened global helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Pillar 2 & Pillar 5: Validation blueprint for UserBushuProgress
+    function isValidKnownIds(listVal) {
+      return listVal is list
+        && listVal.size() <= 211
+        && (
+          listVal.size() == 0
+          || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 16)
+        );
+    }
+
+    function isValidUserBushuProgress(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'knownIds',
+          'theme',
+          'highlightRadical',
+          'flashcardIndex',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'knownIds',
+          'theme',
+          'highlightRadical',
+          'flashcardIndex',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidKnownIds(data.knownIds)
+        && data.theme is string
+        && data.theme.size() <= 10
+        && (data.theme == 'light' || data.theme == 'dark')
+        && data.highlightRadical is bool
+        && data.flashcardIndex is int
+        && data.flashcardIndex >= 0
+        && data.flashcardIndex <= 211
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection: /userProgress/{userId}
+    match /userProgress/{userId} {
+      // Verified owner-only direct document get; never allow collection list scraping
+      allow get: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      // Create: verified owner, strict schema, server timestamps
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserBushuProgress(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Update: validation helper first, immutable ownerId & createdAt, action-based allowlist
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserBushuProgress(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: syncProgress (memorized bushu list & flashcard position)
+          incoming().diff(existing()).affectedKeys().hasOnly(['knownIds', 'flashcardIndex', 'updatedAt'])
+          ||
+          // Action: syncPreferences (theme & radical highlight setting)
+          incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'highlightRadical', 'updatedAt'])
+          ||
+          // Action: syncAll (full progress + preferences sync on login merge)
+          incoming().diff(existing()).affectedKeys().hasOnly(['knownIds', 'theme', 'highlightRadical', 'flashcardIndex', 'updatedAt'])
+        );
+
+      // Delete: verified owner may remove their own saved progress record
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId);
+    }
+  }
+}
