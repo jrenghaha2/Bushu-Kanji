@@ -211,7 +211,7 @@ export function ControlBar({
               }`}
             >
               <LayoutGrid className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
-              <span>Nota</span>
+              <span>Daftar</span>
             </button>
 
             <button
