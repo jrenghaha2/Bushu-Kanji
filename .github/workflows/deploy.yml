@@ -41,7 +41,8 @@ jobs:
         run: npx eslint firestore.rules
 
       - name: Install Firebase CLI
-        run: npm install -g firebase-tools
+        # Pinned to stable major version 15 (Node 24 compatible) to avoid unexpected breaking changes
+        run: npm install -g firebase-tools@15
 
       - name: Run Firestore rules emulator tests
         run: npm run test:rules

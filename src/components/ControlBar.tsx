@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { TIER_OPTIONS } from '../data/bushuData';
 import type { FilterState, TierKey } from '../types/bushu';
-import { hasActiveFilters, isInteractiveTarget } from '../utils/bushuLogic';
+import { hasActiveFilters, isTextInputTarget } from '../utils/bushuLogic';
 
 interface ControlBarProps {
   compact?: boolean;
@@ -52,7 +52,7 @@ export function ControlBar({
     if (suspendShortcuts) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === '/' && !isInteractiveTarget(e.target)) {
+      if (e.key === '/' && !isTextInputTarget(e.target)) {
         e.preventDefault();
         searchInputRef.current?.focus();
       }
@@ -259,9 +259,11 @@ export function ControlBar({
           </strong>{' '}
           dari {totalCount} bushu
         </span>
-        <span className="hidden sm:inline">
-          Klik kartu untuk detail guratan · Posisi scroll terjaga otomatis
-        </span>
+        {!compact && (
+          <span className="hidden sm:inline">
+            Klik kartu untuk detail guratan · Posisi scroll terjaga otomatis
+          </span>
+        )}
       </div>
     </section>
   );

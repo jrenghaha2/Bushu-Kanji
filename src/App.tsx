@@ -16,32 +16,46 @@ import { BushuCard } from './components/BushuCard';
 import { BushuDetailModal } from './components/BushuDetailModal';
 import { ProgressMenuModal } from './components/ProgressMenuModal';
 import { FlashcardView } from './components/FlashcardView';
-import type { ThemeMode, ViewMode } from './types/bushu';
+import { QuizView } from './components/QuizView';
+import type { ViewMode } from './types/bushu';
 import {
+  buildSyncSignature,
   clampScrollY,
   computeProgress,
   computeTierCounts,
   filterBushuItems,
   getAdjacentId,
+  LINKED_UID_STORAGE_KEY,
   resolveInitialKnownSync,
+  shouldApplyLiveCloudUpdate,
 } from './utils/bushuLogic';
 
 const VALID_IDS = new Set(BUSHU_ITEMS.map((it) => it.id));
 const ITEM_MAP = new Map(BUSHU_ITEMS.map((it) => [it.id, it]));
 const TIER_COUNTS = computeTierCounts(BUSHU_ITEMS);
 
-function buildSyncSignature(payload: {
-  knownIds: readonly string[];
-  knownUpdatedAt: number;
-  theme: ThemeMode;
-  highlightRadical: boolean;
-}): string {
-  return JSON.stringify({
-    k: payload.knownIds,
-    u: payload.knownUpdatedAt,
-    t: payload.theme,
-    h: payload.highlightRadical,
-  });
+function readLinkedUid(): string | null {
+  try {
+    return window.localStorage.getItem(LINKED_UID_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeLinkedUid(uid: string): void {
+  try {
+    window.localStorage.setItem(LINKED_UID_STORAGE_KEY, uid);
+  } catch {
+    // Ignore storage quota or private-mode errors gracefully
+  }
+}
+
+function clearLinkedUid(): void {
+  try {
+    window.localStorage.removeItem(LINKED_UID_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors gracefully
+  }
 }
 
 export default function App() {
@@ -77,6 +91,7 @@ export default function App() {
   const initialCloudSyncedRef = useRef(false);
   const lastSyncedSignatureRef = useRef('');
   const cloudSaveTimerRef = useRef<number | null>(null);
+  const writeGenerationRef = useRef(0);
 
   const isAnyOverlayOpen = activeBushuId !== null || progressMenuOpen;
 
@@ -106,6 +121,7 @@ export default function App() {
         hasCloudDocRef.current = false;
         initialCloudSyncedRef.current = false;
         lastSyncedSignatureRef.current = '';
+        clearLinkedUid();
         setCloudReady(false);
         setIsSyncingCloud(false);
       }
@@ -130,6 +146,7 @@ export default function App() {
       (cloudData) => {
         if (!initialCloudSyncedRef.current) {
           initialCloudSyncedRef.current = true;
+          const isFirstLinkOnDevice = readLinkedUid() !== uid;
           if (!cloudData) {
             hasCloudDocRef.current = false;
             lastSyncedSignatureRef.current = '';
@@ -146,6 +163,7 @@ export default function App() {
               },
               VALID_IDS,
               Date.now(),
+              isFirstLinkOnDevice,
             );
             const nextSyncedPayload = {
               knownIds: resolution.knownIds,
@@ -158,6 +176,7 @@ export default function App() {
               : buildSyncSignature(nextSyncedPayload);
             applyCloudSync(nextSyncedPayload);
           }
+          writeLinkedUid(uid);
           setCloudReady(true);
           return;
         }
@@ -171,13 +190,40 @@ export default function App() {
         }
 
         hasCloudDocRef.current = true;
-        lastSyncedSignatureRef.current = buildSyncSignature(cloudData);
-        applyCloudSync({
+        const localState = {
+          knownIds: stateRef.current.knownIds,
+          knownUpdatedAt: stateRef.current.knownUpdatedAt,
+          theme: stateRef.current.theme,
+          highlightRadical: stateRef.current.highlightRadical,
+        };
+        const cloudState = {
           knownIds: cloudData.knownIds,
           knownUpdatedAt: cloudData.knownUpdatedAt,
           theme: cloudData.theme,
           highlightRadical: cloudData.highlightRadical,
-        });
+        };
+        const localSig = buildSyncSignature(localState);
+        const cloudSig = buildSyncSignature(cloudState);
+
+        // Echo of our own write (identical to current local state): keep signature fresh without re-rendering
+        if (cloudSig === localSig) {
+          lastSyncedSignatureRef.current = cloudSig;
+          return;
+        }
+
+        if (
+          !shouldApplyLiveCloudUpdate(
+            localState,
+            cloudState,
+            lastSyncedSignatureRef.current,
+            buildSyncSignature,
+          )
+        ) {
+          return;
+        }
+
+        lastSyncedSignatureRef.current = cloudSig;
+        applyCloudSync(cloudState);
       },
       (err) => {
         console.error('Gagal menyinkronkan progres cloud:', err);
@@ -206,6 +252,7 @@ export default function App() {
     }
 
     setIsSyncingCloud(true);
+    const generation = ++writeGenerationRef.current;
     cloudSaveTimerRef.current = window.setTimeout(async () => {
       try {
         if (!hasCloudDocRef.current) {
@@ -224,7 +271,9 @@ export default function App() {
             }
           }
         }
-        lastSyncedSignatureRef.current = nextSignature;
+        if (generation === writeGenerationRef.current) {
+          lastSyncedSignatureRef.current = nextSignature;
+        }
         setAuthError(null);
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
@@ -234,7 +283,9 @@ export default function App() {
           setAuthError('Sinkronisasi cloud tertunda. Progres lokal tetap tersimpan.');
         }
       } finally {
-        setIsSyncingCloud(false);
+        if (generation === writeGenerationRef.current) {
+          setIsSyncingCloud(false);
+        }
       }
     }, 1000);
 
@@ -285,6 +336,7 @@ export default function App() {
     setAuthError(null);
     try {
       await signOut(auth);
+      clearLinkedUid();
     } catch {
       setAuthError('Gagal keluar dari akun.');
     } finally {
@@ -416,10 +468,12 @@ export default function App() {
       const currentY = clampScrollY(window.scrollY);
       savedOverlayScrollYRef.current = currentY;
       lastTriggerElRef.current = triggerEl;
-      saveCatalogScrollY(currentY);
+      if (stateRef.current.viewMode === 'catalog') {
+        saveCatalogScrollY(currentY);
+      }
       setActiveBushuId(id);
     },
-    [saveCatalogScrollY],
+    [saveCatalogScrollY, stateRef],
   );
 
   const handleCloseBushuModal = useCallback(() => {
@@ -457,20 +511,26 @@ export default function App() {
 
   const handleChangeView = useCallback(
     (nextMode: ViewMode) => {
-      if (nextMode === stateRef.current.viewMode) return;
-      if (stateRef.current.viewMode === 'catalog') {
+      const currentMode = stateRef.current.viewMode;
+      if (nextMode === currentMode) return;
+      if (currentMode === 'catalog') {
         const y = clampScrollY(window.scrollY);
         setViewMode(nextMode, y);
         requestAnimationFrame(() => {
           window.scrollTo({ top: 0, behavior: 'instant' });
         });
-      } else {
+      } else if (nextMode === 'catalog') {
         const savedY = getSavedCatalogScrollY();
         setViewMode(nextMode);
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
             window.scrollTo({ top: savedY, behavior: 'instant' });
           });
+        });
+      } else {
+        setViewMode(nextMode);
+        requestAnimationFrame(() => {
+          window.scrollTo({ top: 0, behavior: 'instant' });
         });
       }
     },
@@ -519,7 +579,7 @@ export default function App() {
 
         <main>
           <ControlBar
-            compact={state.viewMode === 'flashcard'}
+            compact={state.viewMode !== 'catalog'}
             suspendShortcuts={isAnyOverlayOpen}
             filters={state.filters}
             tierCounts={TIER_COUNTS}
@@ -572,7 +632,7 @@ export default function App() {
                 </div>
               )}
             </section>
-          ) : (
+          ) : state.viewMode === 'flashcard' ? (
             <FlashcardView
               items={filteredItems}
               currentIndex={state.flashcardIndex}
@@ -582,6 +642,18 @@ export default function App() {
               onChangeIndex={setFlashcardIndex}
               onToggleKnown={toggleKnown}
               onReshuffle={handleReshuffleFlashcard}
+            />
+          ) : (
+            <QuizView
+              items={filteredItems}
+              allItems={BUSHU_ITEMS}
+              filterKey={JSON.stringify(state.filters)}
+              knownSet={knownSet}
+              highlightRadical={state.highlightRadical}
+              suspendShortcuts={isAnyOverlayOpen}
+              onToggleKnown={toggleKnown}
+              onOpenDetail={handleOpenBushuModal}
+              onResetFilters={resetFilters}
             />
           )}
         </main>

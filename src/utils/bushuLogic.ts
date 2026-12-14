@@ -9,6 +9,7 @@ import type {
 
 export const STORAGE_KEY = 'bushu_studio_state_v1';
 export const SCROLL_STORAGE_KEY = 'bushu_studio_scroll_v1';
+export const LINKED_UID_STORAGE_KEY = 'bushu_studio_linked_uid_v1';
 export const STATE_VERSION = 2;
 
 const VALID_TIERS = new Set<TierKey>([
@@ -22,7 +23,7 @@ const VALID_TIERS = new Set<TierKey>([
   'lain',
 ]);
 
-const VALID_VIEW_MODES = new Set<ViewMode>(['catalog', 'flashcard']);
+const VALID_VIEW_MODES = new Set<ViewMode>(['catalog', 'flashcard', 'quiz']);
 const VALID_THEMES = new Set<ThemeMode>(['light', 'dark']);
 
 export function createDefaultState(prefersDark = false): PersistedAppState {
@@ -289,22 +290,67 @@ function normalizeTimestamp(ts: number): number {
 
 /**
  * Resolves initial synchronization between local and cloud knownIds.
- * - When both sides have valid timestamps (> 0): last-write-wins (cloud wins on tie),
- *   so unchecking or resetting on another device is never resurrected by a union.
- * - When either side is 0 (legacy data without timestamp): union is used once for migration,
- *   unless local is completely empty and cloud already has a timestamp.
+ * - On first login/link on this device (`isFirstLinkOnDevice === true`):
+ *   - If both sides have non-empty progress, merges via union (`mergeKnownIds`),
+ *     stamps `Math.max(localTs, cloudTs, nowMs)`, and writes to cloud.
+ *   - If only one side has progress, preserves the non-empty side (writing to cloud
+ *     if local was the non-empty side or if cloud lacked a timestamp).
+ * - On subsequent syncs for an already-linked account (`isFirstLinkOnDevice === false`):
+ *   - When both sides have valid timestamps (> 0): strict last-write-wins (cloud wins
+ *     on tie), so unchecking or resetting on another device is never resurrected.
+ *   - When either side is 0 (legacy data without timestamp): union is used once for
+ *     migration, unless local is completely empty and cloud already has a timestamp.
  */
 export function resolveInitialKnownSync(
   local: { knownIds: readonly string[]; knownUpdatedAt: number },
   cloud: { knownIds: readonly string[]; knownUpdatedAt: number },
   validIds: ReadonlySet<string>,
   nowMs: number = Date.now(),
+  isFirstLinkOnDevice = false,
 ): KnownSyncResolution {
   const localClean = sanitizeKnownIds(local.knownIds, validIds);
   const cloudClean = sanitizeKnownIds(cloud.knownIds, validIds);
   const localTs = normalizeTimestamp(local.knownUpdatedAt);
   const cloudTs = normalizeTimestamp(cloud.knownUpdatedAt);
   const safeNow = normalizeTimestamp(nowMs);
+
+  if (isFirstLinkOnDevice) {
+    const hasLocal = localClean.length > 0;
+    const hasCloud = cloudClean.length > 0;
+
+    if (hasLocal && hasCloud) {
+      const merged = mergeKnownIds(localClean, cloudClean, validIds);
+      return {
+        knownIds: merged,
+        knownUpdatedAt: Math.max(localTs, cloudTs, safeNow),
+        shouldWriteToCloud: true,
+      };
+    }
+
+    if (hasCloud && !hasLocal) {
+      const nextTs = cloudTs > 0 ? cloudTs : safeNow;
+      return {
+        knownIds: cloudClean,
+        knownUpdatedAt: nextTs,
+        shouldWriteToCloud: cloudTs === 0 && nextTs > 0,
+      };
+    }
+
+    if (hasLocal && !hasCloud) {
+      return {
+        knownIds: localClean,
+        knownUpdatedAt: Math.max(localTs, cloudTs, safeNow),
+        shouldWriteToCloud: true,
+      };
+    }
+
+    // Both sides empty on first link
+    return {
+      knownIds: [],
+      knownUpdatedAt: Math.max(localTs, cloudTs),
+      shouldWriteToCloud: false,
+    };
+  }
 
   // Both sides carry real timestamps: strict last-write-wins (cloud wins ties)
   if (localTs > 0 && cloudTs > 0) {
@@ -345,6 +391,55 @@ export function resolveInitialKnownSync(
     knownUpdatedAt: nextTs,
     shouldWriteToCloud: shouldWrite,
   };
+}
+
+export interface SyncableState {
+  knownIds: readonly string[];
+  knownUpdatedAt: number;
+  theme: ThemeMode;
+  highlightRadical: boolean;
+}
+
+export function buildSyncSignature(payload: SyncableState): string {
+  return JSON.stringify({
+    k: payload.knownIds,
+    u: payload.knownUpdatedAt,
+    t: payload.theme,
+    h: payload.highlightRadical,
+  });
+}
+
+/**
+ * Decides whether a live Firestore snapshot (after initial sync) should be applied
+ * to local React state.
+ *
+ * Rules:
+ * - Returns `false` if local state has unsaved changes (local signature differs from
+ *   `lastSyncedSignature`) so pending debounced local edits (knownIds, theme,
+ *   highlightRadical) are never clobbered by lagging server echoes or concurrent writes.
+ * - Returns `false` as a no-op if the snapshot is identical to local state (e.g. an
+ *   echo of our own write); callers should still refresh `lastSyncedSignature` without
+ *   invoking `applyCloudSync`.
+ * - Otherwise applies only when `cloud.knownUpdatedAt >= local.knownUpdatedAt`; older
+ *   snapshots are ignored.
+ */
+export function shouldApplyLiveCloudUpdate(
+  local: SyncableState,
+  cloud: SyncableState,
+  lastSyncedSignature: string,
+  buildSignature: (payload: SyncableState) => string = buildSyncSignature,
+): boolean {
+  const localSig = buildSignature(local);
+  if (localSig !== lastSyncedSignature) {
+    return false;
+  }
+  const cloudSig = buildSignature(cloud);
+  if (cloudSig === localSig) {
+    return false;
+  }
+  const localTs = normalizeTimestamp(local.knownUpdatedAt);
+  const cloudTs = normalizeTimestamp(cloud.knownUpdatedAt);
+  return cloudTs >= localTs;
 }
 
 interface ElementLike {

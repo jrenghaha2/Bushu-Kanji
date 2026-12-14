@@ -10,7 +10,7 @@ export type TierKey =
 
 export type ItemTierKey = Exclude<TierKey, 'ALL'>;
 
-export type ViewMode = 'catalog' | 'flashcard';
+export type ViewMode = 'catalog' | 'flashcard' | 'quiz';
 
 export type ThemeMode = 'light' | 'dark';
 

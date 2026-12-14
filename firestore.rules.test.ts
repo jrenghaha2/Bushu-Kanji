@@ -18,7 +18,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 
-const PROJECT_ID = 'bushu-studio-rules-test';
+const PROJECT_ID = 'demo-bushu-studio';
 const RULES = readFileSync('firestore.rules', 'utf8');
 
 function buildValidCreatePayload(ownerId: string, overrides: Record<string, unknown> = {}) {
@@ -230,6 +230,67 @@ describe('Firestore security rules (/userProgress/{userId})', () => {
         knownIds: ['水'],
         knownUpdatedAt: 2000,
         updatedAt: Timestamp.fromMillis(2000),
+      }),
+    );
+  });
+
+  it('allows theme-only update on a legacy document lacking knownUpdatedAt when knownUpdatedAt is added', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await setDoc(doc(adminDb, 'userProgress', 'alice_123'), {
+        ownerId: 'alice_123',
+        knownIds: ['口'],
+        theme: 'light',
+        highlightRadical: true,
+        flashcardIndex: 0,
+        createdAt: Timestamp.fromMillis(1000),
+        updatedAt: Timestamp.fromMillis(1000),
+      });
+    });
+
+    const aliceDb = testEnv
+      .authenticatedContext('alice_123', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+    const aliceDoc = doc(aliceDb, 'userProgress', 'alice_123');
+
+    await assertSucceeds(
+      updateDoc(aliceDoc, {
+        theme: 'dark',
+        knownUpdatedAt: 1734123456789,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  it('denies create or update with negative or non-integer knownUpdatedAt', async () => {
+    const aliceDb = testEnv
+      .authenticatedContext('alice_123', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+    const aliceDoc = doc(aliceDb, 'userProgress', 'alice_123');
+
+    // Negative integer on create
+    await assertFails(setDoc(aliceDoc, buildValidCreatePayload('alice_123', { knownUpdatedAt: -10 })));
+    // Non-integer float on create
+    await assertFails(setDoc(aliceDoc, buildValidCreatePayload('alice_123', { knownUpdatedAt: 1234.5 })));
+    // Non-numeric string on create
+    await assertFails(setDoc(aliceDoc, buildValidCreatePayload('alice_123', { knownUpdatedAt: '1234' })));
+
+    await seedUserDoc('alice_123');
+
+    // Negative integer on update
+    await assertFails(
+      updateDoc(aliceDoc, {
+        knownIds: ['口', '水'],
+        knownUpdatedAt: -1,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    // Non-integer float on update
+    await assertFails(
+      updateDoc(aliceDoc, {
+        knownIds: ['口', '水'],
+        knownUpdatedAt: 2000.75,
+        updatedAt: serverTimestamp(),
       }),
     );
   });

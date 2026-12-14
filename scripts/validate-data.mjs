@@ -13,6 +13,13 @@ const raw = fs.readFileSync(DATA_PATH, 'utf8');
 const items = JSON.parse(raw);
 
 const errors = [];
+const shortDescriptionItems = [];
+const readingNotes = [];
+const readingOccurrences = new Map();
+
+// Pattern for traditional positional/shape bushu names or multi-word phrases that are neither plain on'yomi nor plain kun'yomi
+const BUSHU_NAME_OR_PHRASE_RE =
+  /(\s|hen$|ben$|tsukuri$|zukuri$|dzukuri$|kanmuri$|gamae$|kamae$|dare$|tare$|nyō$|ashi$|gashira$|kashira$|bō$|bako$|buta$)/i;
 
 if (!Array.isArray(items) || items.length === 0) {
   errors.push('Dataset must be a non-empty array.');
@@ -42,10 +49,24 @@ if (!Array.isArray(items) || items.length === 0) {
 
     if (typeof it?.reading !== 'string' || it.reading.trim().length === 0) {
       errors.push(`${label}: missing or empty reading`);
+    } else {
+      const normalizedReading = it.reading.trim();
+      const entryLabel = `${it.displayNo ?? it.id} ${it.radical ?? ''} (${normalizedReading})`;
+      const list = readingOccurrences.get(normalizedReading.toLowerCase()) ?? [];
+      list.push(entryLabel);
+      readingOccurrences.set(normalizedReading.toLowerCase(), list);
+
+      if (BUSHU_NAME_OR_PHRASE_RE.test(normalizedReading) || it.nameId) {
+        readingNotes.push(entryLabel);
+      }
     }
 
     if (it?.nameId !== undefined && (typeof it.nameId !== 'string' || it.nameId.trim().length === 0)) {
       errors.push(`${label}: optional nameId must be a non-empty string`);
+    }
+
+    if (typeof it?.description === 'string' && it.description.trim().length < 12) {
+      shortDescriptionItems.push(`${it.displayNo ?? it.id} ${it.radical ?? ''} ("${it.description.trim()}")`);
     }
 
     if (!Array.isArray(it?.examples) || it.examples.length === 0) {
@@ -115,6 +136,30 @@ if (errors.length > 0) {
     console.error(`  - ${err}`);
   }
   process.exit(1);
+}
+
+const duplicateReadings = Array.from(readingOccurrences.entries()).filter(([, list]) => list.length > 1);
+
+if (readingNotes.length > 0 || duplicateReadings.length > 0) {
+  console.warn(
+    `WARN [reading]: ${readingNotes.length} item memakai nama posisi/bentuk bushu atau frasa (bukan murni on'yomi/kun'yomi):`,
+  );
+  console.warn(`  ${readingNotes.join(', ')}`);
+  if (duplicateReadings.length > 0) {
+    console.warn(
+      `WARN [reading]: ${duplicateReadings.length} bacaan romaji muncul di lebih dari satu radikal (perlu rujukan bila ingin dibedakan):`,
+    );
+    for (const [reading, list] of duplicateReadings) {
+      console.warn(`  - "${reading}": ${list.join(' | ')}`);
+    }
+  }
+}
+
+if (shortDescriptionItems.length > 0) {
+  console.warn(
+    `WARN [description]: ${shortDescriptionItems.length} item memiliki deskripsi < 12 karakter (dibiarkan apa adanya tanpa mengarang):`,
+  );
+  console.warn(`  ${shortDescriptionItems.join(', ')}`);
 }
 
 console.log(`bushuData.json validation passed (${items.length} items verified).`);

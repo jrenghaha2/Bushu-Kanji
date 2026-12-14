@@ -10,7 +10,7 @@ Aplikasi web statis untuk mempelajari **211 radikal kanji (bushu) pilihan** berd
 - **Sorotan Guratan & Simulasi Urutan Guratan**: Setiap kanji contoh menampilkan guratan radikal berwarna merah vermilion serta pemutar urutan guratan interaktif di modal detail.
 - **Posisi Scroll Terjaga**: Posisi scroll katalog disimpan di kunci `localStorage` terpisah (`bushu_studio_scroll_v1`), sehingga perubahan filter, tema, atau tanda hafal tidak menimpa posisi bacaan.
 - **Sinkronisasi Cloud Cerdas (Last-Write-Wins)**:
-  - Saat masuk dengan akun Google, progres `knownIds` disinkronkan menggunakan stempel waktu `knownUpdatedAt`. Data cloud yang lebih baru atau setara langsung dipakai apa adanya, sehingga pembatalan hafalan atau **Reset** di satu perangkat tidak muncul kembali dari perangkat lain. Penggabungan (*union*) hanya terjadi sekali untuk migrasi data lama tanpa stempel waktu.
+  - Saat login pertama di suatu perangkat, progres lokal dan cloud digabungkan (*union*) agar hafalan tamu maupun data akun tidak hilang; selanjutnya perubahan terbaru (*last-write-wins* berbasis `knownUpdatedAt`) yang menang sehingga pembatalan hafalan atau **Reset** di satu perangkat tidak muncul kembali di perangkat lain.
   - Preferensi `theme` dan `highlightRadical` ikut disinkronkan ke cloud, sedangkan `flashcardIndex`, filter pencarian, dan posisi scroll disimpan lokal per perangkat.
 - **Mode Flashcard 3D & Pintasan Keyboard**: Mendukung ketuk/klik, geser horizontal yang aman dari scroll vertikal, serta pintasan keyboard (`Spasi` balik kartu, `←`/`→` navigasi, `H` tandai hafal, `/` fokus pencarian) yang otomatis dinonaktifkan saat modal/input/slider aktif.
 

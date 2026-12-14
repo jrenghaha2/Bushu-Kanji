@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   areStringListsEqual,
+  buildSyncSignature,
   clampIndex,
   clampScrollY,
   computeProgress,
@@ -23,9 +24,20 @@ import {
   seededShuffle,
   serializePersistedState,
   serializeSavedScrollY,
+  shouldApplyLiveCloudUpdate,
   STORAGE_KEY,
   toggleKnownId,
 } from './bushuLogic.ts';
+import {
+  buildQuizQuestions,
+  computeQuizSummary,
+  extractRadicalChars,
+  hasNonGiveawayExample,
+  isGiveawayExample,
+  maskRadicalInDescription,
+  pickExampleForQuiz,
+} from './quizLogic.ts';
+import { BUSHU_ITEMS } from '../data/bushuData.ts';
 import type { BushuItem, FilterState } from '../types/bushu.ts';
 
 const SAMPLE_ITEMS: BushuItem[] = [
@@ -449,6 +461,113 @@ describe('cloud sync helpers (sanitizeKnownIds, mergeKnownIds, areStringListsEqu
     assert.equal(freshDevice.knownUpdatedAt, 2000);
     assert.equal(freshDevice.shouldWriteToCloud, false);
   });
+
+  it('resolves initial sync on first link on device without discarding guest or cloud progress', () => {
+    // (a) First login on device, both sides non-empty -> union and write to cloud
+    const bothNonEmpty = resolveInitialKnownSync(
+      { knownIds: ['口', '木'], knownUpdatedAt: 5000 },
+      { knownIds: ['水', '口'], knownUpdatedAt: 2000 },
+      validIds,
+      9000,
+      true,
+    );
+    assert.deepEqual(bothNonEmpty.knownIds, ['水', '口', '木']);
+    assert.equal(bothNonEmpty.knownUpdatedAt, 9000);
+    assert.equal(bothNonEmpty.shouldWriteToCloud, true);
+
+    // (b) First login on device, local empty -> adopt cloud without rewriting
+    const localEmpty = resolveInitialKnownSync(
+      { knownIds: [], knownUpdatedAt: 4000 },
+      { knownIds: ['水'], knownUpdatedAt: 2000 },
+      validIds,
+      9000,
+      true,
+    );
+    assert.deepEqual(localEmpty.knownIds, ['水']);
+    assert.equal(localEmpty.knownUpdatedAt, 2000);
+    assert.equal(localEmpty.shouldWriteToCloud, false);
+
+    // (c) First login on device, cloud empty -> keep local and write to cloud
+    const cloudEmpty = resolveInitialKnownSync(
+      { knownIds: ['口'], knownUpdatedAt: 1000 },
+      { knownIds: [], knownUpdatedAt: 4000 },
+      validIds,
+      9000,
+      true,
+    );
+    assert.deepEqual(cloudEmpty.knownIds, ['口']);
+    assert.equal(cloudEmpty.knownUpdatedAt, 9000);
+    assert.equal(cloudEmpty.shouldWriteToCloud, true);
+
+    // (d) Already linked device (isFirstLinkOnDevice = false) -> last-write-wins, deletion stays deleted
+    const linkedDeletion = resolveInitialKnownSync(
+      { knownIds: ['口', '水'], knownUpdatedAt: 1000 },
+      { knownIds: ['水'], knownUpdatedAt: 3000 },
+      validIds,
+      9000,
+      false,
+    );
+    assert.deepEqual(linkedDeletion.knownIds, ['水']);
+    assert.equal(linkedDeletion.knownUpdatedAt, 3000);
+    assert.equal(linkedDeletion.shouldWriteToCloud, false);
+
+    // (e) Both sides timestamp 0 (empty and non-empty) remain safe on first link
+    const bothZeroEmpty = resolveInitialKnownSync(
+      { knownIds: [], knownUpdatedAt: 0 },
+      { knownIds: [], knownUpdatedAt: 0 },
+      validIds,
+      9000,
+      true,
+    );
+    assert.deepEqual(bothZeroEmpty.knownIds, []);
+    assert.equal(bothZeroEmpty.knownUpdatedAt, 0);
+    assert.equal(bothZeroEmpty.shouldWriteToCloud, false);
+
+    const bothZeroData = resolveInitialKnownSync(
+      { knownIds: ['口'], knownUpdatedAt: 0 },
+      { knownIds: ['水'], knownUpdatedAt: 0 },
+      validIds,
+      9000,
+      true,
+    );
+    assert.deepEqual(bothZeroData.knownIds, ['水', '口']);
+    assert.equal(bothZeroData.knownUpdatedAt, 9000);
+    assert.equal(bothZeroData.shouldWriteToCloud, true);
+  });
+
+  it('guards live cloud snapshots with shouldApplyLiveCloudUpdate', () => {
+    const base = {
+      knownIds: ['口'],
+      knownUpdatedAt: 1000,
+      theme: 'light' as const,
+      highlightRadical: true,
+    };
+    const baseSig = buildSyncSignature(base);
+
+    // (a) Unsaved local change (added 水): lagging server snapshot for 口 must NOT clobber local state
+    const localWithUnsaved = { ...base, knownIds: ['口', '水'], knownUpdatedAt: 2000 };
+    assert.equal(shouldApplyLiveCloudUpdate(localWithUnsaved, base, baseSig), false);
+
+    // (b) No unsaved local changes, newer cloud snapshot from another device -> apply
+    const newerCloud = { ...base, knownIds: ['口', '木'], knownUpdatedAt: 3000 };
+    assert.equal(shouldApplyLiveCloudUpdate(base, newerCloud, baseSig), true);
+
+    // Also allow preference-only cloud updates (equal knownUpdatedAt) when local has no unsaved edits
+    const themeCloud = { ...base, theme: 'dark' as const };
+    assert.equal(shouldApplyLiveCloudUpdate(base, themeCloud, baseSig), true);
+
+    // (c) Stale cloud snapshot (older knownUpdatedAt than local) -> ignore
+    const staleCloud = { ...base, knownIds: [], knownUpdatedAt: 500 };
+    assert.equal(shouldApplyLiveCloudUpdate(base, staleCloud, baseSig), false);
+
+    // (d) Identical echo snapshot -> returns false (no-op; caller refreshes signature without applyCloudSync)
+    assert.equal(shouldApplyLiveCloudUpdate(base, { ...base }, baseSig), false);
+
+    // (e) Unsaved local theme change must NOT be overwritten by incoming snapshot with old theme
+    const localThemePending = { ...base, theme: 'dark' as const };
+    assert.equal(shouldApplyLiveCloudUpdate(localThemePending, base, baseSig), false);
+    assert.equal(shouldApplyLiveCloudUpdate(localThemePending, newerCloud, baseSig), false);
+  });
 });
 
 describe('keyboard shortcut target guards', () => {
@@ -496,8 +615,25 @@ describe('keyboard shortcut target guards', () => {
 
     assert.equal(isTextInputTarget(mockEl('INPUT')), true);
     assert.equal(isTextInputTarget(mockEl('TEXTAREA')), true);
+    assert.equal(isTextInputTarget(mockEl('SELECT')), true);
     assert.equal(isTextInputTarget(mockEl('DIV', { contentEditable: true })), true);
+    assert.equal(isTextInputTarget(mockEl('DIV', { contentEditableAttr: 'true' })), true);
     assert.equal(isTextInputTarget(mockEl('BUTTON')), false);
+    assert.equal(isTextInputTarget(mockEl('A')), false);
+    assert.equal(isTextInputTarget(mockEl('DIV', { role: 'button' })), false);
+  });
+
+  it('allows "/" search shortcut on focused buttons while blocking it on text inputs', () => {
+    const canTriggerSlashShortcut = (target: EventTarget | null) => !isTextInputTarget(target);
+
+    assert.equal(canTriggerSlashShortcut(mockEl('BUTTON')), true);
+    assert.equal(canTriggerSlashShortcut(mockEl('DIV', { role: 'button' })), true);
+    assert.equal(canTriggerSlashShortcut(null), true);
+
+    assert.equal(canTriggerSlashShortcut(mockEl('INPUT')), false);
+    assert.equal(canTriggerSlashShortcut(mockEl('TEXTAREA')), false);
+    assert.equal(canTriggerSlashShortcut(mockEl('SELECT')), false);
+    assert.equal(canTriggerSlashShortcut(mockEl('DIV', { contentEditable: true })), false);
   });
 });
 
@@ -511,4 +647,221 @@ describe('detectHorizontalSwipe', () => {
     assert.equal(detectHorizontalSwipe(Number.NaN, 0), 0);
   });
 });
+
+describe('quizLogic (multiple-choice bushu quiz)', () => {
+  const validIds = new Set(SAMPLE_ITEMS.map((i) => i.id));
+
+  it('persists and hydrates viewMode="quiz" safely', () => {
+    const raw = JSON.stringify({
+      version: 2,
+      viewMode: 'quiz',
+      knownIds: ['口'],
+      knownUpdatedAt: 1000,
+    });
+    const parsed = parsePersistedState(raw, validIds, false);
+    assert.equal(parsed.viewMode, 'quiz');
+  });
+
+  it('masks single and multi-variant CJK radicals inside Indonesian descriptions', () => {
+    assert.equal(
+      maskRadicalInDescription('Setiap ada bushu "口" berarti mulut atau ucapan.', '口'),
+      'Setiap ada bushu "？" berarti mulut atau ucapan.',
+    );
+    assert.equal(
+      maskRadicalInDescription('Bentuk samping 氵 berasal dari 水 yang berarti air.', '水/氵'),
+      'Bentuk samping ？ berasal dari ？ yang berarti air.',
+    );
+    assert.equal(
+      maskRadicalInDescription('Berkaitan dengan pohon dan kayu.', '木'),
+      'Berkaitan dengan pohon dan kayu.',
+    );
+    assert.equal(maskRadicalInDescription('', '木'), '');
+  });
+
+  it('prefers examples with KanjiVG stroke segments in pickExampleForQuiz', () => {
+    const itemWithMixed: BushuItem = {
+      ...SAMPLE_ITEMS[0]!,
+      examples: [
+        { word: 'plain', meaning: 'Tanpa SVG', segments: [{ t: 'x', v: 'plain' }] },
+        {
+          word: '古い',
+          meaning: 'Kuno',
+          segments: [{ t: 'k', c: '古', s: [[0, 'M0,0'], [1, 'M1,1']] }],
+        },
+      ],
+    };
+    const picked = pickExampleForQuiz(itemWithMixed, 0);
+    assert.equal(picked?.word, '古い');
+    assert.equal(pickExampleForQuiz({ ...itemWithMixed, examples: [] }, 0), null);
+  });
+
+  it('builds deterministic 4-option questions and pads distractors from fallbackPool for small decks', () => {
+    const singleSource = [SAMPLE_ITEMS[0]!];
+    const q1 = buildQuizQuestions(singleSource, SAMPLE_ITEMS, {
+      mode: 'kanji-ke-bushu',
+      count: 10,
+      seed: 12345,
+    });
+    const q2 = buildQuizQuestions(singleSource, SAMPLE_ITEMS, {
+      mode: 'kanji-ke-bushu',
+      count: 10,
+      seed: 12345,
+    });
+
+    assert.equal(q1.length, 1);
+    assert.deepEqual(
+      q1[0]?.options.map((o) => o.id),
+      q2[0]?.options.map((o) => o.id),
+    );
+    assert.equal(q1[0]?.options.length, 4);
+    assert.equal(q1[0]?.options.filter((o) => o.isCorrect).length, 1);
+    assert.equal(new Set(q1[0]?.options.map((o) => o.id)).size, 4);
+    assert.equal(new Set(q1[0]?.options.map((o) => o.item.radical)).size, 4);
+  });
+
+  it('respects requested question count and supports "all" option', () => {
+    const two = buildQuizQuestions(SAMPLE_ITEMS, SAMPLE_ITEMS, {
+      mode: 'bushu-ke-arti',
+      count: 10,
+      seed: 7,
+    });
+    assert.equal(two.length, 4);
+
+    const all = buildQuizQuestions(SAMPLE_ITEMS, SAMPLE_ITEMS, {
+      mode: 'arti-ke-bushu',
+      count: 'all',
+      seed: 7,
+    });
+    assert.equal(all.length, 4);
+    assert.equal(buildQuizQuestions([], SAMPLE_ITEMS, { mode: 'kanji-ke-bushu', count: 10, seed: 1 }).length, 0);
+  });
+
+  it('computes accuracy, bestStreak, and deduplicated missedItems in computeQuizSummary', () => {
+    const questions = buildQuizQuestions(SAMPLE_ITEMS, SAMPLE_ITEMS, {
+      mode: 'kanji-ke-bushu',
+      count: 'all',
+      seed: 99,
+    });
+    const [q0, q1, q2, q3] = questions;
+    assert.ok(q0 && q1 && q2 && q3);
+
+    const summary = computeQuizSummary(questions, [
+      { questionId: q0.id, targetId: q0.target.id, selectedId: q0.target.id, isCorrect: true },
+      { questionId: q1.id, targetId: q1.target.id, selectedId: 'wrong', isCorrect: false },
+      { questionId: q2.id, targetId: q2.target.id, selectedId: q2.target.id, isCorrect: true },
+      { questionId: q3.id, targetId: q3.target.id, selectedId: q3.target.id, isCorrect: true },
+    ]);
+
+    assert.equal(summary.total, 4);
+    assert.equal(summary.correct, 3);
+    assert.equal(summary.wrong, 1);
+    assert.equal(summary.accuracyPercent, 75);
+    assert.equal(summary.bestStreak, 2);
+    assert.deepEqual(
+      summary.missedItems.map((m) => m.id),
+      [q1.target.id],
+    );
+  });
+
+  it('rejects atarimae (self-identical & 100%-radical-stroke) examples in kanji-ke-bushu', () => {
+    const haItem = BUSHU_ITEMS.find((it) => it.id === '歯');
+    const takaiItem = BUSHU_ITEMS.find((it) => it.id === '高');
+    assert.ok(haItem && takaiItem);
+
+    // 歯 has both giveaway "歯" and valid compound "年齢" -> must NEVER pick "歯"
+    assert.equal(hasNonGiveawayExample(haItem), true);
+    for (let s = 0; s < 20; s += 1) {
+      const picked = pickExampleForQuiz(haItem, s);
+      assert.ok(picked);
+      assert.equal(isGiveawayExample(picked, haItem), false);
+      assert.equal(picked.word, '年齢');
+    }
+
+    // 高 only has giveaway "高い" -> returns null and is excluded from kanji-ke-bushu when valid items exist
+    assert.equal(hasNonGiveawayExample(takaiItem), false);
+    assert.equal(pickExampleForQuiz(takaiItem, 0), null);
+
+    const mixedQs = buildQuizQuestions([takaiItem, haItem], BUSHU_ITEMS, {
+      mode: 'kanji-ke-bushu',
+      count: 'all',
+      seed: 1,
+    });
+    assert.equal(mixedQs.length, 1);
+    assert.equal(mixedQs[0]?.target.id, '歯');
+
+    // When user explicitly filters to only 高, promptExample is null so UI falls back to description prompt
+    const onlyTakaiQs = buildQuizQuestions([takaiItem], BUSHU_ITEMS, {
+      mode: 'kanji-ke-bushu',
+      count: 'all',
+      seed: 1,
+    });
+    assert.equal(onlyTakaiQs.length, 1);
+    assert.equal(onlyTakaiQs[0]?.promptExample, null);
+  });
+
+  it('guarantees zero atarimae prompts and zero ambiguous distractors across all 211 real bushu items', () => {
+    const kanjiQuestions = buildQuizQuestions(BUSHU_ITEMS, BUSHU_ITEMS, {
+      mode: 'kanji-ke-bushu',
+      count: 'all',
+      seed: 2026,
+    });
+    assert.equal(kanjiQuestions.length, 198);
+
+    for (const q of kanjiQuestions) {
+      assert.ok(q.promptExample, `Expected non-null example for ${q.target.id}`);
+      assert.equal(
+        isGiveawayExample(q.promptExample, q.target),
+        false,
+        `Giveaway leaked for ${q.target.id}: ${q.promptExample.word}`,
+      );
+      assert.equal(q.options.length, 4);
+      assert.equal(q.options.filter((o) => o.isCorrect).length, 1);
+
+      // No distractor's radical glyph should appear verbatim in promptExample.word
+      for (const opt of q.options) {
+        if (opt.isCorrect) continue;
+        for (const ch of extractRadicalChars(opt.item.radical)) {
+          assert.equal(
+            q.promptExample.word.includes(ch),
+            false,
+            `Distractor ${opt.item.id} appears verbatim in prompt ${q.promptExample.word} for ${q.target.id}`,
+          );
+        }
+      }
+    }
+
+    const artiQuestions = buildQuizQuestions(BUSHU_ITEMS, BUSHU_ITEMS, {
+      mode: 'arti-ke-bushu',
+      count: 'all',
+      seed: 2026,
+    });
+    assert.equal(artiQuestions.length, 211);
+    for (const q of artiQuestions) {
+      const descSet = new Set(q.options.map((o) => o.item.description.trim().toLowerCase()));
+      assert.equal(descSet.size, 4, `Duplicate description option in arti-ke-bushu for ${q.target.id}`);
+      for (const ch of extractRadicalChars(q.target.radical)) {
+        assert.equal(
+          q.maskedDescription.includes(ch),
+          false,
+          `Unmasked radical ${ch} in description for ${q.target.id}`,
+        );
+      }
+    }
+
+    const bushuQuestions = buildQuizQuestions(BUSHU_ITEMS, BUSHU_ITEMS, {
+      mode: 'bushu-ke-arti',
+      count: 'all',
+      seed: 2026,
+    });
+    assert.equal(bushuQuestions.length, 211);
+    for (const q of bushuQuestions) {
+      const descSet = new Set(q.options.map((o) => o.item.description.trim().toLowerCase()));
+      const readSet = new Set(q.options.map((o) => o.item.reading.trim().toLowerCase()));
+      assert.equal(descSet.size, 4, `Duplicate description in bushu-ke-arti for ${q.target.id}`);
+      assert.equal(readSet.size, 4, `Duplicate reading in bushu-ke-arti for ${q.target.id}`);
+    }
+  });
+});
+
+
 

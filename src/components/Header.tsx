@@ -1,5 +1,5 @@
 import type { User } from 'firebase/auth';
-import { BarChart3, Layers, LayoutGrid, LogIn, Moon, Sun } from 'lucide-react';
+import { BarChart3, Layers, LayoutGrid, ListChecks, LogIn, Moon, Sun } from 'lucide-react';
 import type { ThemeMode, ViewMode } from '../types/bushu';
 
 interface HeaderProps {
@@ -72,7 +72,7 @@ export function Header({
                 : 'text-[#4B5D57] hover:text-[#111A17] dark:text-[#9CB0A9] dark:hover:text-[#EFF4F2]'
             }`}
           >
-            <LayoutGrid className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+            <LayoutGrid className="hidden h-3.5 w-3.5 sm:block sm:h-4 sm:w-4" aria-hidden="true" />
             <span>Daftar</span>
           </button>
           <button
@@ -85,8 +85,21 @@ export function Header({
                 : 'text-[#4B5D57] hover:text-[#111A17] dark:text-[#9CB0A9] dark:hover:text-[#EFF4F2]'
             }`}
           >
-            <Layers className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+            <Layers className="hidden h-3.5 w-3.5 sm:block sm:h-4 sm:w-4" aria-hidden="true" />
             <span>Flashcard</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeView('quiz')}
+            aria-current={viewMode === 'quiz' ? 'page' : undefined}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-sm ${
+              viewMode === 'quiz'
+                ? 'bg-[#0F766E] text-white shadow-xs dark:bg-[#14B8A6] dark:text-[#071513]'
+                : 'text-[#4B5D57] hover:text-[#111A17] dark:text-[#9CB0A9] dark:hover:text-[#EFF4F2]'
+            }`}
+          >
+            <ListChecks className="hidden h-3.5 w-3.5 sm:block sm:h-4 sm:w-4" aria-hidden="true" />
+            <span>Kuis</span>
           </button>
           <button
             type="button"
