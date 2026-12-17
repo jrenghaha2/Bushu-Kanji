@@ -37,8 +37,19 @@ import {
   maskRadicalInDescription,
   pickExampleForQuiz,
 } from './quizLogic.ts';
+import {
+  computeAdminMetrics,
+  filterActivityLogs,
+  filterAdminUsers,
+  formatRelativeTimeId,
+  isAdminRole,
+  isSuperAdminEmail,
+  mergeUsersWithRoles,
+  resolveUserRole,
+  SUPERADMIN_EMAIL,
+} from './adminLogic.ts';
 import { BUSHU_ITEMS } from '../data/bushuData.ts';
-import type { BushuItem, FilterState } from '../types/bushu.ts';
+import type { ActivityLogRecord, BushuItem, FilterState, UserActivityRecord } from '../types/bushu.ts';
 
 const SAMPLE_ITEMS: BushuItem[] = [
   {
@@ -860,6 +871,165 @@ describe('quizLogic (multiple-choice bushu quiz)', () => {
       assert.equal(descSet.size, 4, `Duplicate description in bushu-ke-arti for ${q.target.id}`);
       assert.equal(readSet.size, 4, `Duplicate reading in bushu-ke-arti for ${q.target.id}`);
     }
+  });
+});
+
+describe('adminLogic (superadmin RBAC, activity metrics, and filters)', () => {
+  const NOW = 1_760_000_000_000;
+  const HOUR = 60 * 60 * 1000;
+  const DAY = 24 * HOUR;
+
+  const SAMPLE_USERS: UserActivityRecord[] = [
+    {
+      uid: 'uid_rasen',
+      email: SUPERADMIN_EMAIL,
+      displayName: 'Rasen',
+      photoURL: '',
+      knownCount: 120,
+      quizCompletedCount: 6,
+      totalQuizCorrect: 54,
+      totalQuizQuestions: 60,
+      lastViewMode: 'admin',
+      createdAtMs: NOW - 10 * DAY,
+      updatedAtMs: NOW - 2 * HOUR,
+      lastActiveAtMs: NOW - 2 * HOUR,
+    },
+    {
+      uid: 'uid_mod',
+      email: 'moderator@example.com',
+      displayName: 'Siti Moderator',
+      photoURL: '',
+      knownCount: 50,
+      quizCompletedCount: 2,
+      totalQuizCorrect: 14,
+      totalQuizQuestions: 20,
+      lastViewMode: 'quiz',
+      createdAtMs: NOW - 5 * DAY,
+      updatedAtMs: NOW - 3 * DAY,
+      lastActiveAtMs: NOW - 3 * DAY,
+    },
+    {
+      uid: 'uid_student',
+      email: 'budi@example.com',
+      displayName: 'Budi Santoso',
+      photoURL: '',
+      knownCount: 10,
+      quizCompletedCount: 0,
+      totalQuizCorrect: 0,
+      totalQuizQuestions: 0,
+      lastViewMode: 'catalog',
+      createdAtMs: NOW - 20 * DAY,
+      updatedAtMs: NOW - 15 * DAY,
+      lastActiveAtMs: NOW - 15 * DAY,
+    },
+  ];
+
+  const SAMPLE_LOGS: ActivityLogRecord[] = [
+    {
+      id: 'l1',
+      uid: 'uid_rasen',
+      email: SUPERADMIN_EMAIL,
+      displayName: 'Rasen',
+      action: 'role_change',
+      detail: 'Memberikan akses Admin ke Siti Moderator',
+      knownCount: 120,
+      quizCorrect: 0,
+      quizTotal: 0,
+      createdAtMs: NOW - 30 * 60 * 1000,
+    },
+    {
+      id: 'l2',
+      uid: 'uid_mod',
+      email: 'moderator@example.com',
+      displayName: 'Siti Moderator',
+      action: 'quiz_complete',
+      detail: 'Kuis Kanji → Bushu: 8/10 (80%)',
+      knownCount: 50,
+      quizCorrect: 8,
+      quizTotal: 10,
+      createdAtMs: NOW - 2 * HOUR,
+    },
+    {
+      id: 'l3',
+      uid: 'uid_student',
+      email: 'budi@example.com',
+      displayName: 'Budi Santoso',
+      action: 'login',
+      detail: 'Masuk dengan akun Google',
+      knownCount: 10,
+      quizCorrect: 0,
+      quizTotal: 0,
+      createdAtMs: NOW - 4 * DAY,
+    },
+  ];
+
+  it('strictly verifies superadmin email with emailVerified gate and resolves RBAC roles', () => {
+    assert.equal(isSuperAdminEmail('jrenghaha2@gmail.com', true), true);
+    assert.equal(isSuperAdminEmail('  JRENGHAHA2@GMAIL.COM ', true), true);
+    assert.equal(isSuperAdminEmail('jrenghaha2@gmail.com', false), false);
+    assert.equal(isSuperAdminEmail('other@gmail.com', true), false);
+    assert.equal(isSuperAdminEmail(null, true), false);
+
+    assert.equal(resolveUserRole('jrenghaha2@gmail.com', true, false), 'superadmin');
+    assert.equal(resolveUserRole('jrenghaha2@gmail.com', false, true), 'user');
+    assert.equal(resolveUserRole('mod@example.com', true, true), 'admin');
+    assert.equal(resolveUserRole('mod@example.com', false, true), 'user');
+    assert.equal(resolveUserRole('user@example.com', true, false), 'user');
+
+    assert.equal(isAdminRole('superadmin'), true);
+    assert.equal(isAdminRole('admin'), true);
+    assert.equal(isAdminRole('user'), false);
+  });
+
+  it('merges users with delegated admin roles and computes dashboard KPI metrics', () => {
+    const merged = mergeUsersWithRoles(SAMPLE_USERS, new Set(['uid_mod']), 211);
+    assert.deepEqual(
+      merged.map((u) => [u.uid, u.role, u.quizAccuracyPercent]),
+      [
+        ['uid_rasen', 'superadmin', 90],
+        ['uid_mod', 'admin', 70],
+        ['uid_student', 'user', null],
+      ],
+    );
+
+    const metrics = computeAdminMetrics(SAMPLE_USERS, 211, NOW);
+    assert.equal(metrics.totalUsers, 3);
+    assert.equal(metrics.active24h, 1);
+    assert.equal(metrics.active7d, 2);
+    assert.equal(metrics.avgKnownCount, 60);
+    assert.equal(metrics.avgKnownPercent, 28);
+    assert.equal(metrics.totalQuizzes, 8);
+    assert.equal(metrics.overallQuizAccuracy, 85);
+
+    const emptyMetrics = computeAdminMetrics([], 211, NOW);
+    assert.equal(emptyMetrics.totalUsers, 0);
+    assert.equal(emptyMetrics.overallQuizAccuracy, null);
+  });
+
+  it('filters users by role and query, and logs by action and query', () => {
+    const merged = mergeUsersWithRoles(SAMPLE_USERS, new Set(['uid_mod']), 211);
+    assert.equal(filterAdminUsers(merged, '', 'superadmin').length, 1);
+    assert.equal(filterAdminUsers(merged, '', 'admin').length, 1);
+    assert.equal(filterAdminUsers(merged, 'budi', 'all')[0]?.uid, 'uid_student');
+    assert.equal(filterAdminUsers(merged, 'budi', 'admin').length, 0);
+
+    assert.equal(filterActivityLogs(SAMPLE_LOGS, 'quiz_complete', '').length, 1);
+    assert.equal(filterActivityLogs(SAMPLE_LOGS, 'all', 'admin')[0]?.id, 'l1');
+    assert.equal(filterActivityLogs(SAMPLE_LOGS, 'login', 'budi').length, 1);
+  });
+
+  it('formats Indonesian relative timestamps cleanly', () => {
+    assert.equal(formatRelativeTimeId(0, NOW), 'Belum tercatat');
+    assert.equal(formatRelativeTimeId(NOW - 20_000, NOW), 'Baru saja');
+    assert.equal(formatRelativeTimeId(NOW - 5 * 60_000, NOW), '5 mnt lalu');
+    assert.equal(formatRelativeTimeId(NOW - 3 * HOUR, NOW), '3 jam lalu');
+    assert.equal(formatRelativeTimeId(NOW - 4 * DAY, NOW), '4 hari lalu');
+  });
+
+  it('does not hydrate persisted admin viewMode from localStorage so reloads default safely', () => {
+    const validIds = new Set(SAMPLE_ITEMS.map((i) => i.id));
+    const parsed = parsePersistedState(JSON.stringify({ version: 2, viewMode: 'admin' }), validIds);
+    assert.equal(parsed.viewMode, 'catalog');
   });
 });
 

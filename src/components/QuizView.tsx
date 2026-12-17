@@ -19,6 +19,14 @@ import {
 } from '../utils/quizLogic';
 import { KanjiStrokeSvg } from './KanjiStrokeSvg';
 
+export interface QuizCompletionEvent {
+  mode: QuizMode;
+  modeLabel: string;
+  correct: number;
+  total: number;
+  accuracyPercent: number;
+}
+
 interface QuizViewProps {
   items: readonly BushuItem[];
   allItems: readonly BushuItem[];
@@ -29,6 +37,7 @@ interface QuizViewProps {
   onToggleKnown: (id: string) => void;
   onOpenDetail: (id: string, triggerEl: HTMLElement | null) => void;
   onResetFilters: () => void;
+  onQuizCompleted?: (event: QuizCompletionEvent) => void;
 }
 
 const MODE_OPTIONS: readonly { key: QuizMode; label: string; hint: string }[] = [
@@ -69,6 +78,7 @@ export function QuizView({
   onToggleKnown,
   onOpenDetail,
   onResetFilters,
+  onQuizCompleted,
 }: QuizViewProps) {
   const [mode, setMode] = useState<QuizMode>('kanji-ke-bushu');
   const [lengthOption, setLengthOption] = useState<QuizLengthOption>(10);
@@ -147,13 +157,22 @@ export function QuizView({
   const handleNext = useCallback(() => {
     if (!currentQuestion || selectedOptionId === null) return;
     if (currentIndex + 1 >= questions.length) {
+      const result = computeQuizSummary(questions, answers);
+      const modeMeta = MODE_OPTIONS.find((m) => m.key === mode) ?? MODE_OPTIONS[0];
       setFinished(true);
       setSelectedOptionId(null);
+      onQuizCompleted?.({
+        mode,
+        modeLabel: modeMeta?.label ?? mode,
+        correct: result.correct,
+        total: result.total,
+        accuracyPercent: result.accuracyPercent,
+      });
     } else {
       setCurrentIndex((idx) => idx + 1);
       setSelectedOptionId(null);
     }
-  }, [currentQuestion, selectedOptionId, currentIndex, questions.length]);
+  }, [currentQuestion, selectedOptionId, currentIndex, questions, answers, mode, onQuizCompleted]);
 
   // Keyboard shortcuts: 1-4 pick option, Enter/ArrowRight advance, H toggle known after answering
   useEffect(() => {

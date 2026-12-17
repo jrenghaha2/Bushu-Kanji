@@ -10,14 +10,23 @@ import {
   subscribeUserProgress,
   updateUserProgress,
 } from './services/userProgressService';
+import {
+  fetchIsDelegatedAdmin,
+  recordActivityLog,
+  recordUserQuizCompletion,
+  syncUserKnownActivity,
+  syncUserSessionProfile,
+} from './services/adminActivityService';
 import { Header } from './components/Header';
 import { ControlBar } from './components/ControlBar';
 import { BushuCard } from './components/BushuCard';
 import { BushuDetailModal } from './components/BushuDetailModal';
 import { ProgressMenuModal } from './components/ProgressMenuModal';
 import { FlashcardView } from './components/FlashcardView';
-import { QuizView } from './components/QuizView';
-import type { ViewMode } from './types/bushu';
+import { QuizView, type QuizCompletionEvent } from './components/QuizView';
+import { AdminView } from './components/AdminView';
+import type { UserRole, ViewMode } from './types/bushu';
+import { isAdminRole, isSuperAdminEmail, resolveUserRole } from './utils/adminLogic';
 import {
   buildSyncSignature,
   clampScrollY,
@@ -79,9 +88,10 @@ export default function App() {
   const [progressMenuOpen, setProgressMenuOpen] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
 
-  // Firebase Auth & Cloud Sync state
+  // Firebase Auth, RBAC & Cloud Sync state
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [userRole, setUserRole] = useState<UserRole>('user');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [cloudReady, setCloudReady] = useState(false);
@@ -92,6 +102,8 @@ export default function App() {
   const lastSyncedSignatureRef = useRef('');
   const cloudSaveTimerRef = useRef<number | null>(null);
   const writeGenerationRef = useRef(0);
+  const loggedSessionUidRef = useRef<string | null>(null);
+  const lastSyncedKnownCountRef = useRef<number | null>(null);
 
   const isAnyOverlayOpen = activeBushuId !== null || progressMenuOpen;
 
@@ -121,13 +133,66 @@ export default function App() {
         hasCloudDocRef.current = false;
         initialCloudSyncedRef.current = false;
         lastSyncedSignatureRef.current = '';
+        loggedSessionUidRef.current = null;
+        lastSyncedKnownCountRef.current = null;
         clearLinkedUid();
+        setUserRole('user');
         setCloudReady(false);
         setIsSyncingCloud(false);
       }
     });
     return unsubscribe;
   }, []);
+
+  // Resolve user RBAC role (superadmin via verified email or delegated admin via /adminRoles/{uid})
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) {
+      setUserRole('user');
+      return;
+    }
+    if (isSuperAdminEmail(user.email, user.emailVerified)) {
+      setUserRole('superadmin');
+      return;
+    }
+
+    let cancelled = false;
+    void fetchIsDelegatedAdmin(user.uid)
+      .then((hasRoleDoc) => {
+        if (!cancelled) {
+          setUserRole(resolveUserRole(user.email, user.emailVerified, hasRoleDoc));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setUserRole('user');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  // Once per signed-in session (after initial cloud sync settles), upsert /users/{uid} & log 'login'
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified || !cloudReady) return;
+    if (loggedSessionUidRef.current === user.uid) return;
+    loggedSessionUidRef.current = user.uid;
+
+    const currentKnownCount = stateRef.current.knownIds.length;
+    lastSyncedKnownCountRef.current = currentKnownCount;
+
+    void syncUserSessionProfile(user, currentKnownCount, stateRef.current.viewMode).catch(() => {
+      // Non-fatal: study flow must never be interrupted by telemetry failure
+    });
+    void recordActivityLog(user, {
+      action: 'login',
+      detail: 'Masuk dengan akun Google',
+      knownCount: currentKnownCount,
+    }).catch(() => {
+      // Non-fatal
+    });
+  }, [authReady, user, cloudReady, stateRef]);
 
   // Subscribe to Firestore /userProgress/{uid} ONLY when auth is ready and user is signed in
   const uid = user?.uid ?? null;
@@ -273,6 +338,24 @@ export default function App() {
         }
         if (generation === writeGenerationRef.current) {
           lastSyncedSignatureRef.current = nextSignature;
+          const activeUser = auth.currentUser;
+          if (activeUser && activeUser.emailVerified) {
+            const nextCount = payload.knownIds.length;
+            const prevCount = lastSyncedKnownCountRef.current;
+            if (prevCount !== nextCount) {
+              lastSyncedKnownCountRef.current = nextCount;
+              void syncUserKnownActivity(activeUser, nextCount, stateRef.current.viewMode).catch(
+                () => {},
+              );
+              if (prevCount !== null && nextCount > 0) {
+                void recordActivityLog(activeUser, {
+                  action: 'progress_sync',
+                  detail: `Memperbarui hafalan (${prevCount} → ${nextCount} bushu)`,
+                  knownCount: nextCount,
+                }).catch(() => {});
+              }
+            }
+          }
         }
         setAuthError(null);
       } catch (err) {
@@ -550,6 +633,49 @@ export default function App() {
     });
   }, [updateFilters]);
 
+  const handleClearKnown = useCallback(() => {
+    const previousCount = stateRef.current.knownIds.length;
+    clearKnown();
+    lastSyncedKnownCountRef.current = 0;
+    const activeUser = auth.currentUser;
+    if (activeUser && activeUser.emailVerified && previousCount > 0) {
+      void syncUserKnownActivity(activeUser, 0, stateRef.current.viewMode).catch(() => {});
+      void recordActivityLog(activeUser, {
+        action: 'progress_reset',
+        detail: `Mereset ${previousCount} tanda hafalan`,
+        knownCount: 0,
+      }).catch(() => {});
+    }
+  }, [clearKnown, stateRef]);
+
+  const handleQuizCompleted = useCallback(
+    (event: QuizCompletionEvent) => {
+      const activeUser = auth.currentUser;
+      if (!activeUser || !activeUser.emailVerified) return;
+      void recordUserQuizCompletion(
+        activeUser,
+        {
+          modeLabel: event.modeLabel,
+          correct: event.correct,
+          total: event.total,
+          accuracyPercent: event.accuracyPercent,
+        },
+        stateRef.current.knownIds.length,
+      ).catch(() => {});
+    },
+    [stateRef],
+  );
+
+  const handleOpenAdminFromMenu = useCallback(() => {
+    setProgressMenuOpen(false);
+    lastTriggerElRef.current = null;
+    handleChangeView('admin');
+  }, [handleChangeView]);
+
+  const canAccessAdmin = isAdminRole(userRole) && user !== null;
+  const effectiveViewMode: ViewMode =
+    state.viewMode === 'admin' && !canAccessAdmin ? 'catalog' : state.viewMode;
+
   const activeBushuItem = activeBushuId ? (ITEM_MAP.get(activeBushuId) ?? null) : null;
   const activeDeckIndex = activeBushuId
     ? filteredItems.findIndex((it) => it.id === activeBushuId)
@@ -564,7 +690,7 @@ export default function App() {
         inert={isAnyOverlayOpen || undefined}
       >
         <Header
-          viewMode={state.viewMode}
+          viewMode={effectiveViewMode}
           onChangeView={handleChangeView}
           theme={state.theme}
           onToggleTheme={toggleTheme}
@@ -572,30 +698,40 @@ export default function App() {
           knownCount={progress.known}
           totalCount={progress.total}
           user={user}
+          userRole={userRole}
           authReady={authReady}
           authBusy={authBusy}
           onSignIn={handleSignIn}
         />
 
         <main>
-          <ControlBar
-            compact={state.viewMode !== 'catalog'}
-            suspendShortcuts={isAnyOverlayOpen}
-            filters={state.filters}
-            tierCounts={TIER_COUNTS}
-            visibleCount={filteredItems.length}
-            totalCount={BUSHU_ITEMS.length}
-            knownCount={progress.known}
-            progressPercent={progress.percent}
-            onChangeTier={(tier) => updateFilters({ tier })}
-            onChangeSearch={(search) => updateFilters({ search })}
-            onToggleHot={() => updateFilters({ onlyHot: !state.filters.onlyHot })}
-            onToggleUnknown={() => updateFilters({ onlyUnknown: !state.filters.onlyUnknown })}
-            onToggleShuffle={handleToggleShuffle}
-            onResetFilters={resetFilters}
-          />
+          {effectiveViewMode !== 'admin' && (
+            <ControlBar
+              compact={effectiveViewMode !== 'catalog'}
+              suspendShortcuts={isAnyOverlayOpen}
+              filters={state.filters}
+              tierCounts={TIER_COUNTS}
+              visibleCount={filteredItems.length}
+              totalCount={BUSHU_ITEMS.length}
+              knownCount={progress.known}
+              progressPercent={progress.percent}
+              onChangeTier={(tier) => updateFilters({ tier })}
+              onChangeSearch={(search) => updateFilters({ search })}
+              onToggleHot={() => updateFilters({ onlyHot: !state.filters.onlyHot })}
+              onToggleUnknown={() => updateFilters({ onlyUnknown: !state.filters.onlyUnknown })}
+              onToggleShuffle={handleToggleShuffle}
+              onResetFilters={resetFilters}
+            />
+          )}
 
-          {state.viewMode === 'catalog' ? (
+          {effectiveViewMode === 'admin' && user && canAccessAdmin ? (
+            <AdminView
+              currentUser={user}
+              currentUserRole={userRole}
+              currentKnownCount={progress.known}
+              totalBushuCount={BUSHU_ITEMS.length}
+            />
+          ) : effectiveViewMode === 'catalog' ? (
             <section
               aria-label="Daftar kartu bushu kanji"
               className="mx-auto max-w-6xl px-3 pt-2 pb-20 sm:px-6"
@@ -632,7 +768,7 @@ export default function App() {
                 </div>
               )}
             </section>
-          ) : state.viewMode === 'flashcard' ? (
+          ) : effectiveViewMode === 'flashcard' ? (
             <FlashcardView
               items={filteredItems}
               currentIndex={state.flashcardIndex}
@@ -654,12 +790,13 @@ export default function App() {
               onToggleKnown={toggleKnown}
               onOpenDetail={handleOpenBushuModal}
               onResetFilters={resetFilters}
+              onQuizCompleted={handleQuizCompleted}
             />
           )}
         </main>
 
         {/* Floating Back-to-Top Button */}
-        {state.viewMode === 'catalog' && showBackToTop && !isAnyOverlayOpen && (
+        {effectiveViewMode === 'catalog' && showBackToTop && !isAnyOverlayOpen && (
           <button
             type="button"
             onClick={() => {
@@ -696,6 +833,7 @@ export default function App() {
         knownSet={knownSet}
         savedScrollY={savedOverlayScrollYRef.current}
         user={user}
+        userRole={userRole}
         authReady={authReady}
         authBusy={authBusy}
         authError={authError}
@@ -703,7 +841,8 @@ export default function App() {
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
         onClose={handleCloseProgressMenu}
-        onClearKnown={clearKnown}
+        onOpenAdmin={handleOpenAdminFromMenu}
+        onClearKnown={handleClearKnown}
         onScrollToTop={handleScrollToTopFromMenu}
       />
     </div>

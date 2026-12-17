@@ -6,7 +6,7 @@ import {
   updateDoc,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { ThemeMode } from '../types/bushu';
 import { MAX_KNOWN_IDS, sanitizeKnownIds } from '../utils/bushuLogic';
 
@@ -105,7 +105,7 @@ export function subscribeUserProgress(
     },
     (error) => {
       try {
-        handleFirestoreError(error, docPath);
+        handleFirestoreError(error, OperationType.GET, docPath);
       } catch (wrapped) {
         if (onError && wrapped instanceof Error) {
           onError(wrapped);
@@ -134,7 +134,7 @@ export async function createUserProgress(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, docPath);
+    handleFirestoreError(error, OperationType.CREATE, docPath);
   }
 }
 
@@ -154,6 +154,6 @@ export async function updateUserProgress(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, docPath);
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
   }
 }

@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
-import { BarChart3, Layers, LayoutGrid, ListChecks, LogIn, Moon, Sun } from 'lucide-react';
-import type { ThemeMode, ViewMode } from '../types/bushu';
+import { BarChart3, Layers, LayoutGrid, ListChecks, LogIn, Moon, Shield, Sun } from 'lucide-react';
+import type { ThemeMode, UserRole, ViewMode } from '../types/bushu';
+import { isAdminRole } from '../utils/adminLogic';
 
 interface HeaderProps {
   viewMode: ViewMode;
@@ -11,6 +12,7 @@ interface HeaderProps {
   knownCount: number;
   totalCount: number;
   user: User | null;
+  userRole: UserRole;
   authReady: boolean;
   authBusy: boolean;
   onSignIn: () => void;
@@ -25,11 +27,13 @@ export function Header({
   knownCount,
   totalCount,
   user,
+  userRole,
   authReady,
   authBusy,
   onSignIn,
 }: HeaderProps) {
   const userInitial = (user?.displayName || user?.email || 'U').slice(0, 1).toUpperCase();
+  const canAccessAdmin = isAdminRole(userRole);
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#DCE4E0]/90 bg-[#F3F6F4]/88 backdrop-blur-md transition-colors dark:border-[#222F2B]/90 dark:bg-[#0B100F]/88">
@@ -66,7 +70,7 @@ export function Header({
             type="button"
             onClick={() => onChangeView('catalog')}
             aria-current={viewMode === 'catalog' ? 'page' : undefined}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-sm ${
+            className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-sm ${
               viewMode === 'catalog'
                 ? 'bg-[#0F766E] text-white shadow-xs dark:bg-[#14B8A6] dark:text-[#071513]'
                 : 'text-[#4B5D57] hover:text-[#111A17] dark:text-[#9CB0A9] dark:hover:text-[#EFF4F2]'
@@ -79,7 +83,7 @@ export function Header({
             type="button"
             onClick={() => onChangeView('flashcard')}
             aria-current={viewMode === 'flashcard' ? 'page' : undefined}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-sm ${
+            className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-sm ${
               viewMode === 'flashcard'
                 ? 'bg-[#0F766E] text-white shadow-xs dark:bg-[#14B8A6] dark:text-[#071513]'
                 : 'text-[#4B5D57] hover:text-[#111A17] dark:text-[#9CB0A9] dark:hover:text-[#EFF4F2]'
@@ -92,7 +96,7 @@ export function Header({
             type="button"
             onClick={() => onChangeView('quiz')}
             aria-current={viewMode === 'quiz' ? 'page' : undefined}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-sm ${
+            className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-sm ${
               viewMode === 'quiz'
                 ? 'bg-[#0F766E] text-white shadow-xs dark:bg-[#14B8A6] dark:text-[#071513]'
                 : 'text-[#4B5D57] hover:text-[#111A17] dark:text-[#9CB0A9] dark:hover:text-[#EFF4F2]'
@@ -101,6 +105,23 @@ export function Header({
             <ListChecks className="hidden h-3.5 w-3.5 sm:block sm:h-4 sm:w-4" aria-hidden="true" />
             <span>Kuis</span>
           </button>
+          {canAccessAdmin && (
+            <button
+              type="button"
+              onClick={() => onChangeView('admin')}
+              aria-current={viewMode === 'admin' ? 'page' : undefined}
+              aria-label="Panel Admin"
+              title={userRole === 'superadmin' ? 'Panel Superadmin' : 'Panel Admin'}
+              className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-sm ${
+                viewMode === 'admin'
+                  ? 'bg-[#D94826] text-white shadow-xs dark:bg-[#E04F2E] dark:text-white'
+                  : 'text-[#B8381A] hover:bg-[#FDF1EE] hover:text-[#8E2A14] dark:text-[#FB6D48] dark:hover:bg-[#2C1612] dark:hover:text-[#FFB49F]'
+              }`}
+            >
+              <Shield className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Admin</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={(e) => onOpenProgressMenu(e.currentTarget)}

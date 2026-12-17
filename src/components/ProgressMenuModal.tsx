@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { ArrowUp, Cloud, LogIn, LogOut, RotateCcw, Trash2, X } from 'lucide-react';
+import { ArrowUp, Cloud, LogIn, LogOut, RotateCcw, Shield, Trash2, X } from 'lucide-react';
 import { TIER_OPTIONS } from '../data/bushuData';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import type { BushuItem } from '../types/bushu';
+import type { BushuItem, UserRole } from '../types/bushu';
+import { isAdminRole, ROLE_LABELS } from '../utils/adminLogic';
 import { computeProgress } from '../utils/bushuLogic';
 
 interface ProgressMenuModalProps {
@@ -12,6 +13,7 @@ interface ProgressMenuModalProps {
   knownSet: ReadonlySet<string>;
   savedScrollY: number;
   user: User | null;
+  userRole: UserRole;
   authReady: boolean;
   authBusy: boolean;
   authError: string | null;
@@ -19,6 +21,7 @@ interface ProgressMenuModalProps {
   onSignIn: () => void;
   onSignOut: () => void;
   onClose: () => void;
+  onOpenAdmin: () => void;
   onClearKnown: () => void;
   onScrollToTop: () => void;
 }
@@ -29,6 +32,7 @@ export function ProgressMenuModal({
   knownSet,
   savedScrollY,
   user,
+  userRole,
   authReady,
   authBusy,
   authError,
@@ -36,6 +40,7 @@ export function ProgressMenuModal({
   onSignIn,
   onSignOut,
   onClose,
+  onOpenAdmin,
   onClearKnown,
   onScrollToTop,
 }: ProgressMenuModalProps) {
@@ -130,8 +135,21 @@ export function ProgressMenuModal({
                     </div>
                   )}
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-bold text-[#111A17] dark:text-[#EFF4F2]">
-                      {user.displayName || 'Pengguna Google'}
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="truncate text-sm font-bold text-[#111A17] dark:text-[#EFF4F2]">
+                        {user.displayName || 'Pengguna Google'}
+                      </span>
+                      {isAdminRole(userRole) && (
+                        <span
+                          className={`shrink-0 text-[11px] font-bold ${
+                            userRole === 'superadmin'
+                              ? 'text-[#D94826] dark:text-[#FB6D48]'
+                              : 'text-[#0F766E] dark:text-[#2DD4BF]'
+                          }`}
+                        >
+                          · {ROLE_LABELS[userRole]}
+                        </span>
+                      )}
                     </div>
                     <div className="truncate text-xs text-[#5A6D67] dark:text-[#8FA39D]">
                       {user.email}
@@ -240,6 +258,20 @@ export function ProgressMenuModal({
 
           {/* Quick Actions */}
           <div className="mt-6 space-y-2.5 border-t border-[#E6ECE9] pt-5 dark:border-[#1E2B27]">
+            {isAdminRole(userRole) && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="flex w-full items-center justify-between rounded-xl border border-[#D94826]/35 bg-[#FDF6F4] px-4 py-2.5 text-sm font-semibold text-[#B8381A] transition-colors hover:bg-[#FCEBE7] dark:border-[#FB6D48]/35 dark:bg-[#231411] dark:text-[#FF8C6E] dark:hover:bg-[#2F1A15]"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Shield className="h-4 w-4" aria-hidden="true" />
+                  <span>Buka Panel Admin</span>
+                </span>
+                <span className="text-xs font-bold opacity-85">{ROLE_LABELS[userRole]}</span>
+              </button>
+            )}
+
             {savedScrollY > 120 && (
               <button
                 type="button"

@@ -55,12 +55,235 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserActivityProfile": {
+      "title": "UserActivityProfile",
+      "description": "Per-user study summary and recent activity metadata visible only to the account owner and verified admins.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google Auth.",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "User profile photo URL or empty string.",
+          "maxLength": 512
+        },
+        "knownCount": {
+          "type": "integer",
+          "description": "Current count of memorized bushu radicals (0-211)."
+        },
+        "quizCompletedCount": {
+          "type": "integer",
+          "description": "Total completed quiz rounds."
+        },
+        "totalQuizCorrect": {
+          "type": "integer",
+          "description": "Cumulative correct quiz answers."
+        },
+        "totalQuizQuestions": {
+          "type": "integer",
+          "description": "Cumulative quiz questions answered."
+        },
+        "lastViewMode": {
+          "type": "string",
+          "description": "Most recently used workspace view.",
+          "enum": ["catalog", "flashcard", "quiz", "admin"],
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update."
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last recorded user activity."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "photoURL",
+        "knownCount",
+        "quizCompletedCount",
+        "totalQuizCorrect",
+        "totalQuizQuestions",
+        "lastViewMode",
+        "createdAt",
+        "updatedAt",
+        "lastActiveAt"
+      ]
+    },
+    "UserActivityLog": {
+      "title": "UserActivityLog",
+      "description": "Append-only user activity audit entry recorded on discrete events (login, quiz completion, progress reset, role change).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the actor who performed the action.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email of the actor.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the actor.",
+          "maxLength": 120
+        },
+        "action": {
+          "type": "string",
+          "description": "Discrete activity category.",
+          "enum": [
+            "login",
+            "progress_sync",
+            "quiz_complete",
+            "progress_reset",
+            "role_change"
+          ],
+          "maxLength": 32
+        },
+        "detail": {
+          "type": "string",
+          "description": "Short human-readable summary of the event.",
+          "maxLength": 240
+        },
+        "knownCount": {
+          "type": "integer",
+          "description": "Actor memorized bushu count at event time (0-211)."
+        },
+        "quizCorrect": {
+          "type": "integer",
+          "description": "Correct answers in quiz event (0 if not a quiz event)."
+        },
+        "quizTotal": {
+          "type": "integer",
+          "description": "Total questions in quiz event (0 if not a quiz event)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the activity event occurred."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "action",
+        "detail",
+        "knownCount",
+        "quizCorrect",
+        "quizTotal",
+        "createdAt"
+      ]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Superadmin-managed admin role grant document decoupled from user-writable profiles.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID granted admin access.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Email address of the granted admin user.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the granted admin user.",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "description": "Assigned role level.",
+          "enum": ["admin"],
+          "maxLength": 20
+        },
+        "grantedBy": {
+          "type": "string",
+          "description": "Firebase Auth UID of the superadmin who granted this role.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the role grant was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the role grant was updated."
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "role",
+        "grantedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/userProgress/{userId}": {
       "schema": { "$ref": "#/entities/UserBushuProgress" },
       "description": "Private per-user study progress document keyed by Firebase Auth UID. Strictly owner-only get/create/update/delete; list queries are denied."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserActivityProfile" },
+      "description": "Per-user activity profile summary keyed by UID. Readable by owner or verified admin; listable only by verified admins; writable only by verified owner."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/UserActivityLog" },
+      "description": "Append-only user activity log. Readable and listable only by verified admins; verified users may append their own non-role-change entries; immutable after creation."
+    },
+    "/adminRoles/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Delegated admin role grants managed exclusively by the verified superadmin (jrenghaha2@gmail.com)."
     }
   }
 }

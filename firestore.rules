@@ -12,7 +12,22 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email.lower() == 'jrenghaha2@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSuperAdmin()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/adminRoles/$(request.auth.uid))
+        );
     }
 
     function isValidId(id) {
@@ -90,7 +105,172 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Collection: /userProgress/{userId}
+    function isValidViewMode(mode) {
+      return mode is string
+        && mode.size() >= 1
+        && mode.size() <= 20
+        && (mode == 'catalog' || mode == 'flashcard' || mode == 'quiz' || mode == 'admin');
+    }
+
+    function isValidUserActivityProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'knownCount',
+          'quizCompletedCount',
+          'totalQuizCorrect',
+          'totalQuizQuestions',
+          'lastViewMode',
+          'createdAt',
+          'updatedAt',
+          'lastActiveAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'knownCount',
+          'quizCompletedCount',
+          'totalQuizCorrect',
+          'totalQuizQuestions',
+          'lastViewMode',
+          'createdAt',
+          'updatedAt',
+          'lastActiveAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.email == request.auth.token.email
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && data.photoURL is string
+        && data.photoURL.size() <= 512
+        && data.knownCount is int
+        && data.knownCount >= 0
+        && data.knownCount <= 211
+        && data.quizCompletedCount is int
+        && data.quizCompletedCount >= 0
+        && data.quizCompletedCount <= 100000
+        && data.totalQuizCorrect is int
+        && data.totalQuizCorrect >= 0
+        && data.totalQuizCorrect <= 10000000
+        && data.totalQuizQuestions is int
+        && data.totalQuizQuestions >= 0
+        && data.totalQuizQuestions <= 10000000
+        && data.totalQuizCorrect <= data.totalQuizQuestions
+        && isValidViewMode(data.lastViewMode)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.lastActiveAt is timestamp;
+    }
+
+    function isValidActivityAction(action) {
+      return action is string
+        && action.size() >= 1
+        && action.size() <= 32
+        && (
+          action == 'login'
+          || action == 'progress_sync'
+          || action == 'quiz_complete'
+          || action == 'progress_reset'
+          || action == 'role_change'
+        );
+    }
+
+    function isValidUserActivityLog(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'action',
+          'detail',
+          'knownCount',
+          'quizCorrect',
+          'quizTotal',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'action',
+          'detail',
+          'knownCount',
+          'quizCorrect',
+          'quizTotal',
+          'createdAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.email == request.auth.token.email
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && isValidActivityAction(data.action)
+        && data.detail is string
+        && data.detail.size() <= 240
+        && data.knownCount is int
+        && data.knownCount >= 0
+        && data.knownCount <= 211
+        && data.quizCorrect is int
+        && data.quizCorrect >= 0
+        && data.quizCorrect <= 211
+        && data.quizTotal is int
+        && data.quizTotal >= 0
+        && data.quizTotal <= 211
+        && data.quizCorrect <= data.quizTotal
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminRole(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'email',
+          'displayName',
+          'role',
+          'grantedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'email',
+          'displayName',
+          'role',
+          'grantedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && data.role is string
+        && data.role.size() <= 20
+        && data.role == 'admin'
+        && data.grantedBy is string
+        && isValidId(data.grantedBy)
+        && data.grantedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection 1: /userProgress/{userId}
     match /userProgress/{userId} {
       // Verified owner-only direct document get; never allow collection list scraping
       allow get: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
@@ -127,6 +307,118 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(userId)
         && isOwner(userId);
+    }
+
+    // Collection 2: /users/{userId}
+    match /users/{userId} {
+      // PII strictly isolated to document owner or verified admin
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      // Create: verified owner only, strict schema, no role fields, server timestamps
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserActivityProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastActiveAt == request.time;
+
+      // Update: validation helper first, immutable uid & createdAt, action-based allowlists
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserActivityProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().lastActiveAt == request.time
+        && (
+          // Action: syncSessionProfile (sign-in profile + current known count)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'photoURL',
+            'email',
+            'knownCount',
+            'lastViewMode',
+            'updatedAt',
+            'lastActiveAt'
+          ])
+          ||
+          // Action: syncKnownCount (debounced progress sync)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'knownCount',
+            'lastViewMode',
+            'updatedAt',
+            'lastActiveAt'
+          ])
+          ||
+          // Action: recordQuizSummary (quiz completion metrics)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'quizCompletedCount',
+            'totalQuizCorrect',
+            'totalQuizQuestions',
+            'lastViewMode',
+            'updatedAt',
+            'lastActiveAt'
+          ])
+        );
+
+      // Delete: owner or superadmin
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && (isOwner(userId) || isSuperAdmin());
+    }
+
+    // Collection 3: /activityLogs/{logId}
+    match /activityLogs/{logId} {
+      // Only verified admins can read or list activity logs
+      allow get: if isVerifiedUser() && isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+
+      // Append-only: verified users can log their own non-role-change activity;
+      // only superadmin can write role_change audit entries
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidUserActivityLog(incoming())
+        && incoming().createdAt == request.time
+        && (incoming().action != 'role_change' || isSuperAdmin());
+
+      // Activity logs are strictly immutable
+      allow update: if false;
+
+      // Only superadmin can prune activity logs
+      allow delete: if isSuperAdmin() && isValidId(logId);
+    }
+
+    // Collection 4: /adminRoles/{userId}
+    match /adminRoles/{userId} {
+      // Signed-in verified user can check their own role doc; superadmin can inspect all
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+
+      // Strictly superadmin-only role management
+      allow create: if isSuperAdmin()
+        && isValidId(userId)
+        && isValidAdminRole(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSuperAdmin()
+        && isValidId(userId)
+        && isValidAdminRole(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email',
+          'displayName',
+          'role',
+          'grantedBy',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSuperAdmin() && isValidId(userId);
     }
   }
 }
